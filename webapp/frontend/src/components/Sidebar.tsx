@@ -1,0 +1,136 @@
+import { FileCheck2, History, PanelLeftClose, PanelLeftOpen, PlusCircle, ShieldCheck, Sparkles } from 'lucide-react';
+
+export type NavTab = 'wizard' | 'history';
+
+interface SidebarProps {
+  activeTab: NavTab;
+  onSelectTab: (tab: NavTab) => void;
+  onNewSession: () => void;
+  onQuickSample: () => void;
+  collapsed: boolean;
+  onToggleCollapsed: () => void;
+}
+
+export function Sidebar({
+  activeTab,
+  onSelectTab,
+  onNewSession,
+  onQuickSample,
+  collapsed,
+  onToggleCollapsed,
+}: SidebarProps) {
+  return (
+    <aside
+      className={`shrink-0 bg-dof-navy text-white flex min-h-screen flex-col justify-between border-r border-dof-navy-dark transition-[width] duration-200 ${
+        collapsed ? 'w-16' : 'w-64'
+      }`}
+    >
+      <div>
+        {/* Brand Header */}
+        <div className={`border-b border-white/10 py-5 ${collapsed ? 'px-2' : 'px-5'}`}>
+          <div className={`flex ${collapsed ? 'flex-col items-center gap-3' : 'items-center justify-between gap-2.5'}`}>
+            <div className="w-9 h-9 rounded-lg bg-dof-crimson flex items-center justify-center font-black text-sm tracking-tight shadow">
+              DOF
+            </div>
+            {!collapsed && (
+              <div className="min-w-0 flex-1">
+                <div className="text-sm font-bold tracking-wide leading-tight">DAN ON FOODS</div>
+                <div className="text-[11px] text-slate-300">Export Audit • Phase 0–8</div>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={onToggleCollapsed}
+              aria-label={collapsed ? 'Mở rộng thanh bên' : 'Thu gọn thanh bên'}
+              aria-expanded={!collapsed}
+              title={collapsed ? 'Mở rộng thanh bên' : 'Thu gọn thanh bên'}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-200 transition-colors hover:bg-white/10 hover:text-white"
+            >
+              {collapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
+            </button>
+          </div>
+          <div className="mt-3 h-0.5 w-full bg-dof-crimson rounded-full" />
+        </div>
+
+        {/* Navigation */}
+        <nav className="p-3 space-y-1.5">
+          <button
+            onClick={() => {
+              onSelectTab('wizard');
+              onNewSession();
+            }}
+            aria-label="Tạo / Nạp Bộ Chứng Từ"
+            title={collapsed ? 'Tạo / Nạp Bộ Chứng Từ' : undefined}
+            className={`w-full flex items-center rounded-lg py-2.5 text-sm font-medium transition-colors ${
+            collapsed ? 'justify-center px-2' : 'gap-3 px-3.5'
+            } ${
+              activeTab === 'wizard'
+                ? 'bg-dof-crimson text-white shadow-sm'
+                : 'text-slate-200 hover:bg-white/10'
+            }`}
+          >
+            <PlusCircle className="w-4 h-4 shrink-0" />
+            {!collapsed && <span>Tạo / Nạp Bộ Chứng Từ</span>}
+          </button>
+
+          <button
+            onClick={() => onSelectTab('history')}
+            aria-label="Lịch sử Audit Chứng Từ"
+            title={collapsed ? 'Lịch sử Audit Chứng Từ' : undefined}
+            className={`w-full flex items-center rounded-lg py-2.5 text-sm font-medium transition-colors ${
+            collapsed ? 'justify-center px-2' : 'gap-3 px-3.5'
+            } ${
+              activeTab === 'history'
+                ? 'bg-dof-crimson text-white shadow-sm'
+                : 'text-slate-200 hover:bg-white/10'
+            }`}
+          >
+            <History className="w-4 h-4 shrink-0" />
+            {!collapsed && <span>Lịch sử Audit Chứng Từ</span>}
+          </button>
+        </nav>
+
+        {/* Quick Sample Card */}
+        <div className={`mt-4 ${collapsed ? 'px-2' : 'px-4'}`}>
+          {collapsed ? (
+            <button
+            type="button"
+            onClick={onQuickSample}
+            aria-label="Nạp Mẫu IPO26102600008"
+            title="Nạp Mẫu IPO26102600008"
+            className="flex h-10 w-full items-center justify-center rounded-lg text-amber-300 transition-colors hover:bg-white/10"
+            >
+            <Sparkles className="h-4 w-4" />
+            </button>
+          ) : (
+          <div className="rounded-lg bg-white/5 border border-white/10 p-3.5">
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-200 mb-1.5">
+              <FileCheck2 className="w-4 h-4 text-amber-400" />
+              <span>Bộ Chứng Từ Mẫu</span>
+            </div>
+            <p className="text-[11px] text-slate-300 leading-relaxed mb-3">
+              Nạp nhanh 9 file thực tế trong thư mục <code>Docs IPO26102600008</code> để chạy thử Phase 0–8.
+            </p>
+            <button
+              type="button"
+              onClick={onQuickSample}
+              className="inline-flex items-center justify-center gap-1.5 w-full py-1.5 px-3 rounded bg-white text-dof-navy text-xs font-semibold hover:bg-slate-100 transition-colors"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-dof-crimson" />
+              Nạp Mẫu IPO26102600008
+            </button>
+          </div>
+          )}
+        </div>
+      </div>
+
+      {/* Footer */}
+      <div className={`border-t border-white/10 text-[11px] text-slate-300 flex items-center ${
+        collapsed ? 'justify-center p-3' : 'gap-2 p-4'
+      }`}>
+        <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+        {!collapsed && <span>Fuzzy ≥50% • Weight ≥90%</span>}
+      </div>
+    </aside>
+  );
+}

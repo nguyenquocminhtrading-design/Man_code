@@ -1,0 +1,345 @@
+"""Offline PDF parser for PO, CO (RCEP), Phyto, BOL, and Commercial Invoice."""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+import pymupdf
+from PIL import Image, UnidentifiedImageError
+
+from .models import empty_extracted
+from .ocr import OCRUnavailableError, ocr_image
+
+
+def _to_float(val: str) -> float | None:
+    s = val.strip().replace(",", "")
+    m = re.search(r"-?\d+(?:\.\d+)?", s)
+    return float(m.group(0)) if m else None
+
+
+def _extract_pdf_text(path: Path) -> tuple[str, list[str]]:
+    pages: list[str] = []
+    warnings: list[str] = []
+    with pymupdf.open(str(path)) as doc:
+        for page_number, page in enumerate(doc, start=1):
+            page_text = page.get_text("text")
+            native_char_count = len("".join(page_text.split()))
+            if native_char_count >= 20:
+                pages.append(page_text)
+                continue
+
+            pixmap = page.get_pixmap(matrix=pymupdf.Matrix(300 / 72, 300 / 72), alpha=False)
+            image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
+            try:
+                ocr_text, dpi, confidence = ocr_image(image)
+            except OCRUnavailableError as exc:
+                warnings.append(f"Trang {page_number}: {exc}")
+                pages.append(page_text)
+                continue
+
+            pages.append("\n".join(part for part in (page_text, ocr_text) if part.strip()))
+            warnings.append(f"OCR trang {page_number}: {dpi} DPI, độ tin cậy {confidence:.1f}%.")
+            if confidence < 40.0 or len("".join(ocr_text.split())) < 20:
+                warnings.append(f"OCR trang {page_number} có kết quả thấp; cần đối chiếu bản gốc.")
+
+    return "\n".join(pages), warnings
+
+
+def _parse_po(text: str, data: dict[str, Any]) -> None:
+    m_po = re.search(r"PO\s*Number[:\s]+([A-Z0-9\-]+)", text, re.I)
+    if m_po:
+        data["po_no"] = m_po.group(1).strip()
+        data["contract_no"] = m_po.group(1).strip()
+    m_dt = re.search(r"PO\s*Date[:\s]+(\d{1,2}/\d{1,2}/\d{4})", text, re.I)
+    if m_dt:
+        data["po_date"] = m_dt.group(1).strip()
+    m_vendor = re.search(r"Vendor\s*Name\s*\n\s*(.+)", text, re.I)
+    if m_vendor:
+        data["seller_name"] = m_vendor.group(1).strip()
+        data["shipper"] = data["seller_name"]
+    m_cons = re.search(r"Consignee:\s*\n\s*(.+)", text, re.I)
+    if m_cons:
+        data["buyer_name"] = m_cons.group(1).strip()
+        data["consignee"] = data["buyer_name"]
+    m_qty = re.search(r"([\d,]+)\s*(?:CTN|CS|CASE|Carton)", text, re.I)
+    if m_qty:
+        data["quantity_cases"] = _to_float(m_qty.group(1))
+    m_amt = re.search(r"Total\s*(?:Amount|Value)?[:\s]*\$?\s*([\d,]+\.\d{2})", text, re.I)
+    if m_amt:
+        data["total_amount"] = _to_float(m_amt.group(1))
+
+    lines = [line.strip() for line in text.splitlines()]
+    description_header = next(
+        (i for i, line in enumerate(lines) if line.lower() == "description"),
+        None,
+    )
+    if description_header is not None:
+        product_idx = next(
+            (
+                i for i in range(description_header + 1, len(lines))
+                if re.search(r"\b(?:MEMBER|MIX\s+NUT|NUTS?)\b", lines[i], re.I)
+                and len(lines[i]) > 12
+            ),
+            None,
+        )
+        if product_idx is not None:
+            data["commodity_name"] = lines[product_idx]
+            row_offsets = {
+                "quantity_cases": 3,
+                "unit_price": 7,
+                "total_amount": 8,
+            }
+            for key, offset in row_offsets.items():
+                value_idx = product_idx + offset
+                if value_idx < len(lines):
+                    data[key] = _to_float(lines[value_idx])
+
+    m_loading = re.search(
+        r"Port of Loading/Pick up Location:\s*\n?\s*([^\n]+)",
+        text,
+        re.I,
+    )
+    if m_loading:
+        data["port_of_loading"] = m_loading.group(1).strip()
+    m_discharge = re.search(r"Port of Discharge:\s*\n?\s*([^\n]+)", text, re.I)
+    if m_discharge:
+        data["port_of_discharge"] = m_discharge.group(1).strip()
+        data["destination"] = data["port_of_discharge"]
+    elif "SHEKOU" in text.upper():
+        data["port_of_discharge"] = "SHEKOU"
+        data["destination"] = "SHEKOU"
+
+
+def _parse_co(text: str, data: dict[str, Any]) -> None:
+    m_exp = re.search(r"DAN ON FOODS[^\n]+", text, re.I)
+    if m_exp:
+        data["seller_name"] = m_exp.group(0).strip()
+        data["shipper"] = data["seller_name"]
+    m_imp = re.search(r"SAM'S\s*\(SHANGHAI\)[^\n]+", text, re.I)
+    if m_imp:
+        data["buyer_name"] = m_imp.group(0).strip()
+        data["consignee"] = data["buyer_name"]
+    m_inv = re.search(r"(EX\d{4}-\d+(?:/MP\d)?)", text, re.I)
+    if m_inv:
+        data["invoice_no"] = m_inv.group(1).strip()
+    m_po = re.search(r"(IPO\d{8,})", text, re.I)
+    if m_po:
+        data["contract_no"] = m_po.group(1).strip()
+        data["po_no"] = m_po.group(1).strip()
+
+    # Section 4.0 Means of transport and routes
+    m_dep = re.search(r"Departure\s*date[:\s]*([0-9A-Za-z\s,./-]+?)(?:\n|Port|Vessel|$)", text, re.I)
+    if m_dep:
+        data["departure_date"] = m_dep.group(1).strip()
+    m_pod = re.search(r"Port\s*of\s*discharge[:\s]*([A-Za-z\s,.-]+?)(?:\n|Vessel|$)", text, re.I)
+    if m_pod:
+        data["port_of_discharge"] = m_pod.group(1).strip()
+    m_ves = re.search(r"Vessel\s*(?:name|'s\s*name)?[:\s]*([A-Za-z0-9\s\-/]+?)(?:\n|$)", text, re.I)
+    if m_ves:
+        data["vessel_name"] = m_ves.group(1).strip()
+
+    # Fallback search for known vessel/port patterns if labels are split across lines
+    if not data["vessel_name"]:
+        m_v2 = re.search(r"(EVER\s+WORLD[^\n]*)", text, re.I)
+        if m_v2:
+            data["vessel_name"] = m_v2.group(1).strip()
+    if not data["port_of_discharge"]:
+        m_p2 = re.search(r"(SHEKOU\s*,?\s*CHINA|SHEKOU)", text, re.I)
+        if m_p2:
+            data["port_of_discharge"] = m_p2.group(1).strip()
+
+    m_gw = re.search(r"([\d,]+(?:\.\d+)?)\s*(?:KGS?\b|KILOGRAMS?\b)", text, re.I)
+    if m_gw:
+        data["gross_weight_kg"] = _to_float(m_gw.group(1))
+    m_lot = re.findall(
+        r"\b(?:LOT\s*(?:NO\.?|NUMBER|#)|BATCH\s*(?:NO\.?|NUMBER|#))\s*[:#-]?\s*([A-Z0-9_-]+)\b",
+        text,
+        re.I,
+    )
+    if m_lot:
+        data["lot_numbers"] = list(dict.fromkeys(m_lot))
+
+
+def _parse_phyto(text: str, data: dict[str, Any]) -> None:
+    m_exp = re.search(r"DAN ON FOODS[^\n]+", text, re.I)
+    if m_exp:
+        data["seller_name"] = m_exp.group(0).strip()
+    m_imp = re.search(r"SAM'S\s*\(SHANGHAI\)[^\n]+", text, re.I)
+    if m_imp:
+        data["buyer_name"] = m_imp.group(0).strip()
+    m_po = re.search(r"(IPO\d{8,}|EX\d{4}-\d+(?:/MP\d)?)", text, re.I)
+    if m_po:
+        data["contract_no"] = m_po.group(1).strip()
+    m_pod = re.search(r"(?:Port\s*of\s*discharge|Point\s*of\s*entry)[:\s]*([A-Za-z\s,.-]+?)(?:\n|$)", text, re.I)
+    if m_pod:
+        data["port_of_discharge"] = m_pod.group(1).strip()
+    elif "SHEKOU" in text.upper():
+        data["port_of_discharge"] = "SHEKOU, CHINA"
+
+    item_match = re.search(r"([^\n]+?)\s+N\.?\s*W\.?\s*:", text, re.I)
+    if item_match:
+        data["phyto_item_name"] = item_match.group(1).strip(" \t:-")
+        data["commodity_name"] = data["phyto_item_name"]
+
+    weight_matches = (
+        ("net", r"N\.?\s*W\.?\s*:\s*([\d,]+(?:\.\d+)?)\s*(?:KGS?\b)"),
+        ("gross", r"G\.?\s*W\.?\s*:\s*([\d,]+(?:\.\d+)?)\s*(?:KGS?\b)"),
+    )
+    for kind, pattern in weight_matches:
+        match = re.search(pattern, text, re.I)
+        if not match:
+            continue
+        value = _to_float(match.group(1))
+        if value is None:
+            continue
+        if kind == "net":
+            data["net_weight_kg"] = value
+            data["phyto_net_weight"] = f"{match.group(1)} KGS"
+        else:
+            data["gross_weight_kg"] = value
+            data["phyto_gross_weight"] = f"{match.group(1)} KGS"
+
+
+def _parse_bol(text: str, data: dict[str, Any]) -> None:
+    m_exp = re.search(r"DAN ON FOODS[^\n]+", text, re.I)
+    if m_exp:
+        data["shipper"] = m_exp.group(0).strip()
+        data["seller_name"] = data["shipper"]
+    m_imp = re.search(r"SAM'S\s*\(SHANGHAI\)[^\n]+", text, re.I)
+    if m_imp:
+        data["consignee"] = m_imp.group(0).strip()
+        data["buyer_name"] = data["consignee"]
+    m_ves = re.search(r"(EVER\s+WORLD)", text, re.I)
+    if m_ves:
+        data["vessel_name"] = m_ves.group(1).strip()
+    m_dep = re.search(r"(\d{1,2}\s+[A-Z]{3}\.?,?\s+\d{4})", text, re.I)
+    if m_dep:
+        data["departure_date"] = m_dep.group(1).strip()
+    if "HO CHI MINH" in text.upper():
+        data["port_of_loading"] = "HO CHI MINH CITY"
+    if "SHEKOU" in text.upper():
+        data["port_of_discharge"] = "SHEKOU"
+        data["place_of_delivery"] = "SHEKOU"
+        data["destination"] = "SHEKOU"
+
+    m_cntr = re.search(r"\b([A-Z]{4}\d{7})\b", text)
+    if m_cntr:
+        data["container_no"] = m_cntr.group(1)
+    m_seal = re.search(r"SEAL(?:\s*NO\.?)?[:\s]*([A-Z0-9\-]{5,})", text, re.I)
+    if m_seal:
+        data["seal_no"] = m_seal.group(1)
+    m_pal = re.search(r"(\d+)\s*PALLET", text, re.I)
+    if m_pal:
+        data["pallet_count"] = int(m_pal.group(1))
+    m_pkg = re.search(r"\b[A-Z]{4}\d{7}/\s*([\d,]+)", text, re.I)
+    if not m_pkg:
+        m_pkg = re.search(r"([\d,]+)\s*(?:CARTONS|CTNS|BAGS|CASES)", text, re.I)
+    if m_pkg:
+        data["quantity_cases"] = _to_float(m_pkg.group(1))
+    m_gw = re.search(r"\bCASE\b.{0,300}?([\d,]+\.\d+)\s+([\d,]+\.\d+)", text, re.I | re.S)
+    if m_gw:
+        data["gross_weight_kg"] = _to_float(m_gw.group(1))
+    if data["gross_weight_kg"] is None:
+        m_gw = re.search(r"([\d,]+\.\d+)\s*KGS?\b", text, re.I)
+    if m_gw:
+        data["gross_weight_kg"] = _to_float(m_gw.group(1))
+
+    m_voyage = re.search(r"VOYAGE#\s*([A-Z0-9-]+)", text, re.I)
+    if m_voyage and data["vessel_name"]:
+        data["vessel_name"] = f"{data['vessel_name']} {m_voyage.group(1)}"
+
+    # Phase 5.1 / 5.2: Attempt JSON block extraction if embedded, else mark table fallback
+    m_json = re.search(r"(\[\s*\{.*?\}\s*\])", text, re.S)
+    if m_json:
+        try:
+            data["bol_table_rows"] = json.loads(m_json.group(1))
+        except json.JSONDecodeError:
+            data["parse_warnings"].append("BOL JSON parse lỗi; cần dùng nguồn dự phòng (Contract/Excel PL).")
+    else:
+        data["bol_table_rows"] = [
+            {
+                "mark_number": data["container_no"] or "N/M",
+                "number_of_packages": data["quantity_cases"],
+                "description_of_goods": "MIXED NUTS / ROASTED UNSALTED" if "NUT" in text.upper() else "",
+                "gross_weight": data["gross_weight_kg"],
+                "measurement": "",
+            }
+        ]
+
+
+def _parse_document_text(
+    doc_type: str,
+    text: str,
+    data: dict[str, Any],
+    parse_warnings: list[str] | None = None,
+) -> tuple[dict[str, Any], str, str]:
+    data["parse_warnings"].extend(parse_warnings or [])
+    if not text.strip():
+        data["parse_warnings"].append(
+            "Không trích xuất được text. Xác thực cấu hình OCR hoặc dùng bản gốc có text layer."
+        )
+        return data, "PARSE_FALLBACK", ""
+
+    if doc_type == "po_customer":
+        _parse_po(text, data)
+    elif doc_type == "co":
+        _parse_co(text, data)
+    elif doc_type == "phyto":
+        _parse_phyto(text, data)
+    elif doc_type == "bol":
+        _parse_bol(text, data)
+    else:
+        _parse_po(text, data)
+        _parse_co(text, data)
+
+    required_fields = {
+        "po_customer": ("po_no", "po_date", "seller_name", "buyer_name"),
+        "co": ("invoice_no", "port_of_discharge", "vessel_name", "gross_weight_kg"),
+        "phyto": ("contract_no", "phyto_item_name", "net_weight_kg", "gross_weight_kg"),
+        "bol": ("container_no", "quantity_cases", "gross_weight_kg", "vessel_name", "port_of_discharge"),
+        "commercial_invoice": ("invoice_no", "invoice_date"),
+    }.get(doc_type, ())
+    missing_fields = [key for key in required_fields if not data.get(key)]
+    if missing_fields:
+        data["parse_warnings"].append(
+            "Tài liệu đọc được nhưng chưa trích xuất đủ trường: " + ", ".join(missing_fields)
+        )
+        return data, "PARSE_PARTIAL", text[:2500]
+
+    if any(
+        "độ tin cậy thấp" in warning or "kết quả thấp" in warning
+        for warning in data["parse_warnings"]
+    ):
+        return data, "PARSE_PARTIAL", text[:2500]
+
+    return data, "OK", text[:2500]
+
+
+def parse_pdf_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str, str]:
+    data = empty_extracted()
+    try:
+        text, warnings = _extract_pdf_text(path)
+    except Exception as exc:
+        data["parse_warnings"].append(f"Lỗi đọc PDF: {exc}")
+        return data, "PARSE_ERROR", ""
+    return _parse_document_text(doc_type, text, data, warnings)
+
+
+def parse_image_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str, str]:
+    data = empty_extracted()
+    try:
+        with Image.open(path) as source_image:
+            text, dpi, confidence = ocr_image(source_image)
+    except OCRUnavailableError as exc:
+        data["parse_warnings"].append(str(exc))
+        return data, "PARSE_FALLBACK", ""
+    except (OSError, UnidentifiedImageError) as exc:
+        data["parse_warnings"].append(f"Lỗi đọc ảnh: {exc}")
+        return data, "PARSE_ERROR", ""
+
+    warnings = [f"OCR ảnh: {dpi} DPI, độ tin cậy {confidence:.1f}%."]
+    if confidence < 40.0 or len("".join(text.split())) < 20:
+        warnings.append("OCR có kết quả thấp; cần đối chiếu bản gốc.")
+    return _parse_document_text(doc_type, text, data, warnings)

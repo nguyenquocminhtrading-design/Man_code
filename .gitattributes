@@ -1,0 +1,10 @@
+/webapp/desktop/build/backend/dof-backend.exe filter=lfs diff=lfs merge=lfs -text
+/webapp/desktop/build/pyinstaller/dof-backend/dof-backend.pkg filter=lfs diff=lfs merge=lfs -text
+/webapp/desktop/build/standalone/pyinstaller-work/DOF-Export-Audit/DOF-Export-Audit.pkg filter=lfs diff=lfs merge=lfs -text
+/webapp/desktop/build/standalone/tesseract/libtesseract-5.dll filter=lfs diff=lfs merge=lfs -text
+/webapp/desktop/build/tesseract/libtesseract-5.dll filter=lfs diff=lfs merge=lfs -text
+/webapp/release/DOF-Export-Audit-Setup-1.0.0.exe filter=lfs diff=lfs merge=lfs -text
+/webapp/release/DOF-Export-Audit.exe filter=lfs diff=lfs merge=lfs -text
+/webapp/release/win-unpacked/DOF[[:space:]]Export[[:space:]]Audit.exe filter=lfs diff=lfs merge=lfs -text
+/webapp/release/win-unpacked/resources/backend/dof-backend.exe filter=lfs diff=lfs merge=lfs -text
+/webapp/release/win-unpacked/resources/tesseract/libtesseract-5.dll filter=lfs diff=lfs merge=lfs -text

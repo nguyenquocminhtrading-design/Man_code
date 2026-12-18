@@ -1,0 +1,555 @@
+"""FastAPI application for DOF Export Document Audit (Phases 0-8)."""
+from __future__ import annotations
+
+import json
+import mimetypes
+import os
+import shutil
+import uuid
+from io import BytesIO
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, Response
+from openpyxl.utils.exceptions import InvalidFileException
+from pydantic import BaseModel
+from fastapi.staticfiles import StaticFiles
+from PIL import Image
+from xlrd.biffh import XLRDError
+
+from audit_engine import PHASE_DEFINITIONS, run_phase, utc_now_iso
+from database import DATA_DIR, dict_from_row, get_connection, init_db
+from parsers import DOC_TYPES, guess_doc_type, parse_document
+from parsers.excel_parser import read_excel_preview
+from report_service import build_final_report, export_report_excel
+
+BASE_DIR = Path(__file__).resolve().parent
+UPLOAD_DIR = DATA_DIR / "uploads"
+SAMPLE_DOCS_DIR = Path(
+    os.environ.get(
+        "DOF_SAMPLE_DOCS_DIR",
+        str(BASE_DIR.parent.parent / "Docs IPO26102600008"),
+    )
+).expanduser().resolve()
+FRONTEND_DIR = Path(
+    os.environ.get("DOF_FRONTEND_DIR", str(BASE_DIR.parent / "frontend" / "dist"))
+).expanduser().resolve()
+
+app = FastAPI(title="DOF Export Document Audit API", version="1.0.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://127.0.0.1:5173",
+        "http://localhost:5173",
+        f"http://127.0.0.1:{os.environ.get('DOF_API_PORT', '8000')}",
+    ],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.on_event("startup")
+def _startup() -> None:
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    init_db()
+
+
+class CreateSessionReq(BaseModel):
+    title: str = "Phiên Audit Xuất Khẩu"
+    source_of_truth: dict[str, str] = {"po": "po_customer", "contract": "contract_word"}
+
+
+class ClassifyFilesReq(BaseModel):
+    filenames: list[str]
+
+
+class UpdateCheckReq(BaseModel):
+    status: str | None = None
+    giá_trị_A: str | None = None
+    giá_trị_B: str | None = None
+    hành_động: str | None = None
+
+
+def _get_session_or_404(session_id: str) -> dict[str, Any]:
+    with get_connection() as conn:
+        row = conn.execute("SELECT * FROM audit_sessions WHERE id = ?", (session_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Không tìm thấy phiên audit.")
+    return dict_from_row(row)  # type: ignore[return-value]
+
+
+def _get_session_detail(session_id: str) -> dict[str, Any]:
+    session = _get_session_or_404(session_id)
+    with get_connection() as conn:
+        docs = []
+        for row in conn.execute(
+            "SELECT * FROM audit_documents WHERE session_id = ? ORDER BY id", (session_id,)
+        ).fetchall():
+            document = dict_from_row(row)
+            if document is not None:
+                document.pop("file_path", None)
+                document.pop("extracted_json", None)
+                docs.append(document)
+        phases = [
+            dict_from_row(r)
+            for r in conn.execute(
+                "SELECT * FROM phase_results WHERE session_id = ? ORDER BY phase_num", (session_id,)
+            ).fetchall()
+        ]
+    return {
+        "session": session,
+        "documents": docs,
+        "phases": phases,
+        "phase_definitions": PHASE_DEFINITIONS,
+        "doc_types": DOC_TYPES,
+    }
+
+
+def _get_document_path(session_id: str, document_id: int) -> tuple[dict[str, Any], Path]:
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM audit_documents WHERE session_id = ? AND id = ?",
+            (session_id, document_id),
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Không tìm thấy file trong phiên audit.")
+
+    document = dict_from_row(row)
+    if document is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy file trong phiên audit.")
+
+    session_dir = (UPLOAD_DIR / session_id).resolve()
+    file_path = Path(str(document["file_path"])).resolve()
+    if file_path.parent != session_dir or not file_path.is_file():
+        raise HTTPException(status_code=404, detail="File nguồn không còn tồn tại trong phiên audit.")
+    return document, file_path
+
+
+def _init_phases_for_session(session_id: str) -> None:
+    now = utc_now_iso()
+    with get_connection() as conn:
+        for p in PHASE_DEFINITIONS:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO phase_results
+                (session_id, phase_num, phase_name, status, confirmed, summary_text, checks_json, updated_at)
+                VALUES (?, ?, ?, 'PENDING', 0, '', '[]', ?)
+                """,
+                (session_id, p["num"], p["name"], now),
+            )
+
+
+def _save_parsed_doc(session_id: str, doc_type: str, filename: str, dest_path: Path) -> dict[str, Any]:
+    extracted, parse_status, raw_preview = parse_document(doc_type, dest_path)
+    fallback_used = 1 if parse_status != "OK" else 0
+    with get_connection() as conn:
+        conn.execute(
+            "DELETE FROM audit_documents WHERE session_id = ? AND doc_type = ? AND filename = ?",
+            (session_id, doc_type, filename),
+        )
+        conn.execute(
+            """
+            INSERT INTO audit_documents
+            (session_id, doc_type, filename, file_path, parse_status, fallback_used, extracted_json, raw_preview)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                session_id,
+                doc_type,
+                filename,
+                str(dest_path),
+                parse_status,
+                fallback_used,
+                json.dumps(extracted, ensure_ascii=False),
+                raw_preview,
+            ),
+        )
+        if extracted.get("po_no") or extracted.get("contract_no"):
+            conn.execute(
+                """
+                UPDATE audit_sessions
+                SET po_number = COALESCE(NULLIF(?, ''), po_number),
+                    contract_no = COALESCE(NULLIF(?, ''), contract_no),
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (extracted.get("po_no", ""), extracted.get("contract_no", ""), utc_now_iso(), session_id),
+            )
+    return {"doc_type": doc_type, "filename": filename, "parse_status": parse_status, "extracted": extracted}
+
+
+@app.get("/api/health")
+def health() -> dict[str, str]:
+    return {"status": "ok", "service": "DOF Export Document Audit"}
+
+
+@app.post("/api/classify-files")
+def classify_files(req: ClassifyFilesReq) -> list[dict[str, Any]]:
+    labels = {item["key"]: item["label"] for item in DOC_TYPES}
+    results = []
+    for filename in req.filenames:
+        safe_name = Path(filename.replace("\\", "/")).name
+        doc_type = guess_doc_type(safe_name)
+        results.append(
+            {
+                "filename": filename,
+                "doc_type": doc_type,
+                "label": labels.get(doc_type) if doc_type else None,
+            }
+        )
+    return results
+
+
+@app.get("/api/doc-types")
+def list_doc_types() -> dict[str, Any]:
+    return {"doc_types": DOC_TYPES, "phase_definitions": PHASE_DEFINITIONS}
+
+
+@app.get("/api/sessions")
+def list_sessions() -> list[dict[str, Any]]:
+    with get_connection() as conn:
+        rows = conn.execute("SELECT * FROM audit_sessions ORDER BY updated_at DESC").fetchall()
+    return [dict_from_row(r) for r in rows if r is not None]
+
+
+@app.post("/api/sessions")
+def create_session(req: CreateSessionReq) -> dict[str, Any]:
+    sid = str(uuid.uuid4())[:8]
+    now = utc_now_iso()
+    with get_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO audit_sessions (id, title, source_of_truth_json, current_phase, status, created_at, updated_at)
+            VALUES (?, ?, ?, 0, 'IN_PROGRESS', ?, ?)
+            """,
+            (sid, req.title, json.dumps(req.source_of_truth, ensure_ascii=False), now, now),
+        )
+    _init_phases_for_session(sid)
+    return _get_session_detail(sid)
+
+
+@app.get("/api/sessions/{session_id}")
+def get_session(session_id: str) -> dict[str, Any]:
+    return _get_session_detail(session_id)
+
+
+@app.post("/api/sessions/{session_id}/upload")
+async def upload_document(
+    session_id: str,
+    doc_type: str = Form(...),
+    file: UploadFile = File(...),
+) -> dict[str, Any]:
+    _get_session_or_404(session_id)
+    if doc_type not in {item["key"] for item in DOC_TYPES}:
+        raise HTTPException(status_code=422, detail=f"Loại chứng từ không hợp lệ: {doc_type}")
+    if Path(file.filename or "").suffix.lower() not in {
+        ".pdf", ".docx", ".xls", ".xlsx", ".png", ".jpg", ".jpeg", ".tif", ".tiff",
+    }:
+        raise HTTPException(
+            status_code=415,
+            detail="Định dạng chưa hỗ trợ. Chọn PDF, DOCX, XLS/XLSX hoặc ảnh PNG/JPG/TIFF.",
+        )
+    session_dir = UPLOAD_DIR / session_id
+    session_dir.mkdir(parents=True, exist_ok=True)
+    safe_name = Path(file.filename or "document").name
+    dest = session_dir / safe_name
+    content = await file.read()
+    dest.write_bytes(content)
+    _save_parsed_doc(session_id, doc_type, safe_name, dest)
+    return _get_session_detail(session_id)
+
+
+@app.post("/api/sessions/{session_id}/upload-batch")
+async def upload_batch(
+    session_id: str,
+    files: list[UploadFile] = File(...),
+    doc_types: list[str] = Form(...),
+) -> dict[str, Any]:
+    _get_session_or_404(session_id)
+    if not files:
+        raise HTTPException(status_code=400, detail="Chọn ít nhất một file để tải lên.")
+    if len(files) != len(doc_types):
+        raise HTTPException(
+            status_code=400,
+            detail="Số loại chứng từ phải khớp với số file trong batch.",
+        )
+
+    allowed_types = {item["key"] for item in DOC_TYPES}
+    allowed_extensions = {
+        ".pdf", ".docx", ".xls", ".xlsx", ".png", ".jpg", ".jpeg", ".tif", ".tiff",
+    }
+    safe_names = [Path(file.filename or "document").name for file in files]
+    if len({name.casefold() for name in safe_names}) != len(safe_names):
+        raise HTTPException(status_code=400, detail="Batch có tên file trùng nhau; hãy đổi tên trước khi tải.")
+    for file, doc_type, safe_name in zip(files, doc_types, safe_names):
+        if doc_type not in allowed_types:
+            raise HTTPException(status_code=422, detail=f"Loại chứng từ không hợp lệ: {doc_type}")
+        if Path(safe_name).suffix.lower() not in allowed_extensions:
+            raise HTTPException(
+                status_code=415,
+                detail=f"Định dạng chưa hỗ trợ: {safe_name}. Chọn PDF, DOCX, XLS/XLSX hoặc ảnh PNG/JPG/TIFF.",
+            )
+
+    session_dir = UPLOAD_DIR / session_id
+    session_dir.mkdir(parents=True, exist_ok=True)
+    for file, doc_type, safe_name in zip(files, doc_types, safe_names):
+        dest = session_dir / safe_name
+        with dest.open("wb") as target:
+            while chunk := await file.read(1024 * 1024):
+                target.write(chunk)
+        _save_parsed_doc(session_id, doc_type, safe_name, dest)
+
+    return _get_session_detail(session_id)
+
+
+@app.get("/api/sessions/{session_id}/documents/{document_id}/preview")
+def preview_document(session_id: str, document_id: int) -> Response:
+    document, file_path = _get_document_path(session_id, document_id)
+    suffix = file_path.suffix.lower()
+    if suffix in {".pdf", ".png", ".jpg", ".jpeg"}:
+        media_type = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
+        return FileResponse(
+            file_path,
+            media_type=media_type,
+            headers={"Content-Disposition": f'inline; filename="{quote(document["filename"])}"'},
+        )
+
+    if suffix in {".tif", ".tiff"}:
+        try:
+            with Image.open(file_path) as image:
+                first_page = image.convert("RGB")
+                buffer = BytesIO()
+                first_page.save(buffer, format="PNG")
+        except OSError as exc:
+            raise HTTPException(status_code=422, detail=f"Không tạo được preview TIFF: {exc}") from exc
+        return Response(content=buffer.getvalue(), media_type="image/png")
+
+    raise HTTPException(
+        status_code=415,
+        detail="Định dạng này được dựng trực tiếp trong ứng dụng; dùng API xem bảng tính hoặc tải file gốc.",
+    )
+
+
+@app.get("/api/sessions/{session_id}/documents/{document_id}/sheets")
+def preview_spreadsheet(session_id: str, document_id: int) -> dict[str, Any]:
+    document, file_path = _get_document_path(session_id, document_id)
+    if file_path.suffix.lower() not in {".xls", ".xlsx"}:
+        raise HTTPException(status_code=415, detail="File không phải Excel XLS/XLSX.")
+    try:
+        return read_excel_preview(file_path)
+    except (OSError, ValueError, InvalidFileException, XLRDError) as exc:
+        raise HTTPException(status_code=422, detail=f"Không đọc được bảng tính để preview: {exc}") from exc
+
+
+@app.get("/api/sessions/{session_id}/documents/{document_id}/file")
+def download_document(session_id: str, document_id: int) -> FileResponse:
+    document, file_path = _get_document_path(session_id, document_id)
+    media_type = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
+    return FileResponse(file_path, media_type=media_type, filename=document["filename"])
+
+
+@app.post("/api/sessions/load-sample")
+def load_sample_session() -> dict[str, Any]:
+    """Load the 9 real sample files from Man_code/Docs IPO26102600008."""
+    if not SAMPLE_DOCS_DIR.exists():
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                "Bộ chứng từ mẫu không được đóng gói cùng ứng dụng vì chứa tài liệu nghiệp vụ. "
+                "Hãy tải bộ chứng từ của bạn lên để bắt đầu audit."
+            ),
+        )
+
+    sample_files = [fpath for fpath in sorted(SAMPLE_DOCS_DIR.iterdir()) if fpath.is_file()]
+    unclassified = [fpath.name for fpath in sample_files if guess_doc_type(fpath.name) is None]
+    if unclassified:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Không phân loại được file mẫu theo tên: {', '.join(unclassified)}",
+        )
+
+    sid = str(uuid.uuid4())[:8]
+    now = utc_now_iso()
+    with get_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO audit_sessions (id, title, po_number, contract_no, source_of_truth_json, current_phase, status, created_at, updated_at)
+            VALUES (?, ?, 'IPO26102600008', 'EX2612-98/MP3', ?, 0, 'IN_PROGRESS', ?, ?)
+            """,
+            (
+                sid,
+                "Audit Bộ Mẫu IPO26102600008 (Sam's Club)",
+                json.dumps({"po": "po_customer", "contract": "contract_word"}, ensure_ascii=False),
+                now,
+                now,
+            ),
+        )
+    _init_phases_for_session(sid)
+
+    session_dir = UPLOAD_DIR / sid
+    session_dir.mkdir(parents=True, exist_ok=True)
+    for fpath in sample_files:
+        dest = session_dir / fpath.name
+        shutil.copy2(fpath, dest)
+        dtype = guess_doc_type(fpath.name)
+        if dtype is None:
+            raise HTTPException(status_code=422, detail=f"Không phân loại được file mẫu: {fpath.name}")
+        _save_parsed_doc(sid, dtype, fpath.name, dest)
+
+    return _get_session_detail(sid)
+
+
+@app.post("/api/sessions/{session_id}/phases/{phase_num}/run")
+def run_single_phase(session_id: str, phase_num: int) -> dict[str, Any]:
+    if phase_num < 0 or phase_num > 8:
+        raise HTTPException(status_code=400, detail="Phase hợp lệ từ 0 đến 8.")
+    detail = _get_session_detail(session_id)
+    session = detail["session"]
+
+    # Enforce sequential execution: previous phase must be confirmed
+    if phase_num > 0:
+        prev = next((p for p in detail["phases"] if p["phase_num"] == phase_num - 1), None)
+        if not prev or not prev["confirmed"]:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Vui lòng xác nhận Phase {phase_num - 1} trước khi chạy Phase {phase_num}.",
+            )
+
+    docs_by_type: dict[str, dict[str, Any]] = {}
+    for doc in detail["documents"]:
+        doc_type = doc["doc_type"]
+        current = docs_by_type.get(doc_type)
+        if current is None:
+            docs_by_type[doc_type] = {
+                **doc,
+                "filenames": [doc["filename"]],
+                "documents": [doc],
+            }
+            continue
+
+        extracted = current.get("extracted", {}).copy()
+        for key, value in doc.get("extracted", {}).items():
+            if value not in (None, "", [], {}):
+                if key == "lot_numbers":
+                    extracted[key] = list(dict.fromkeys([*extracted.get(key, []), *value]))
+                else:
+                    extracted[key] = value
+        filenames = [*current["filenames"], doc["filename"]]
+        current.update(
+            extracted=extracted,
+            filename="; ".join(filenames),
+            filenames=filenames,
+            documents=[*current["documents"], doc],
+            parse_status=(
+                "OK"
+                if all(item.get("parse_status") == "OK" for item in [*current["documents"], doc])
+                else "PARSE_PARTIAL"
+            ),
+            fallback_used=int(any(item.get("fallback_used") for item in [*current["documents"], doc])),
+        )
+    prior_checks = [
+        c
+        for p in detail["phases"]
+        if p["phase_num"] < phase_num
+        for c in p.get("checks", [])
+    ]
+    checks, summary = run_phase(
+        phase_num,
+        docs_by_type,
+        session.get("source_of_truth", {}),
+        prior_checks=prior_checks,
+    )
+    phase_status = "PASS" if all(c["status"] == "PASS" for c in checks) else "REVIEW"
+    now = utc_now_iso()
+    with get_connection() as conn:
+        conn.execute(
+            """
+            UPDATE phase_results
+            SET status = ?, summary_text = ?, checks_json = ?, updated_at = ?
+            WHERE session_id = ? AND phase_num = ?
+            """,
+            (phase_status, summary, json.dumps(checks, ensure_ascii=False), now, session_id, phase_num),
+        )
+        conn.execute(
+            "UPDATE audit_sessions SET current_phase = ?, updated_at = ? WHERE id = ?",
+            (phase_num, now, session_id),
+        )
+    return _get_session_detail(session_id)
+
+
+@app.patch("/api/sessions/{session_id}/phases/{phase_num}/checks/{check_id}")
+def update_check(session_id: str, phase_num: int, check_id: str, req: UpdateCheckReq) -> dict[str, Any]:
+    detail = _get_session_detail(session_id)
+    phase = next((p for p in detail["phases"] if p["phase_num"] == phase_num), None)
+    if not phase:
+        raise HTTPException(status_code=404, detail="Không tìm thấy phase.")
+
+    checks = phase.get("checks", [])
+    updated = False
+    for c in checks:
+        if c["id"] == check_id:
+            if req.status is not None:
+                c["status"] = req.status
+            if req.giá_trị_A is not None:
+                c["giá_trị_A"] = req.giá_trị_A
+            if req.giá_trị_B is not None:
+                c["giá_trị_B"] = req.giá_trị_B
+            if req.hành_động is not None:
+                c["hành_động"] = req.hành_động
+            updated = True
+            break
+    if not updated:
+        raise HTTPException(status_code=404, detail="Không tìm thấy check ID.")
+
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE phase_results SET checks_json = ?, updated_at = ? WHERE session_id = ? AND phase_num = ?",
+            (json.dumps(checks, ensure_ascii=False), utc_now_iso(), session_id, phase_num),
+        )
+    return _get_session_detail(session_id)
+
+
+@app.post("/api/sessions/{session_id}/phases/{phase_num}/confirm")
+def confirm_phase(session_id: str, phase_num: int) -> dict[str, Any]:
+    _get_session_or_404(session_id)
+    now = utc_now_iso()
+    next_phase = min(8, phase_num + 1)
+    session_status = "COMPLETED" if phase_num == 8 else "IN_PROGRESS"
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE phase_results SET confirmed = 1, updated_at = ? WHERE session_id = ? AND phase_num = ?",
+            (now, session_id, phase_num),
+        )
+        conn.execute(
+            "UPDATE audit_sessions SET current_phase = ?, status = ?, updated_at = ? WHERE id = ?",
+            (next_phase, session_status, now, session_id),
+        )
+    return _get_session_detail(session_id)
+
+
+@app.get("/api/sessions/{session_id}/report")
+def get_report(session_id: str) -> dict[str, Any]:
+    detail = _get_session_detail(session_id)
+    return build_final_report(detail["session"], detail["phases"])
+
+
+@app.get("/api/sessions/{session_id}/export-excel")
+def export_excel(session_id: str) -> Response:
+    detail = _get_session_detail(session_id)
+    report = build_final_report(detail["session"], detail["phases"])
+    xlsx_bytes = export_report_excel(report)
+    filename = f"Audit_Report_{detail['session'].get('po_number') or session_id}.xlsx"
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+if FRONTEND_DIR.is_dir() and (FRONTEND_DIR / "index.html").is_file():
+    app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")
