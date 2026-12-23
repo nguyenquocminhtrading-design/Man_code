@@ -45,13 +45,6 @@ if errorlevel 1 (
 git branch -M main
 if errorlevel 1 goto :error
 
-echo ------ Kiem tra repo GitHub [%repo_url%]... ------
-gh repo view "nguyenquocminhtrading-design/%repo_url%" >nul 2>&1
-if errorlevel 1 (
-    gh repo create "nguyenquocminhtrading-design/%repo_url%" --private
-    if errorlevel 1 goto :error
-)
-
 git remote get-url origin >nul 2>&1
 if errorlevel 1 (
     git remote add origin "https://github.com/nguyenquocminhtrading-design/%repo_url%.git"
@@ -61,7 +54,7 @@ if errorlevel 1 (
     if errorlevel 1 goto :error
 )
 
-echo ------ Dang day code len GitHub... ------
+echo ------ Dang day code len GitHub (khong can GitHub CLI)... ------
 git push -u origin main
 if errorlevel 1 goto :error
 
