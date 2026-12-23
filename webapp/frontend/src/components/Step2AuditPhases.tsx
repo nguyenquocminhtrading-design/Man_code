@@ -1006,7 +1006,7 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
               )}
               {runningAllPhase !== null
                 ? `Đang chạy P${runningAllPhase}...`
-                : 'Chạy toàn bộ P1–P7 → Báo cáo'}
+                : `Chạy toàn bộ P1–P${activePhaseNums[activePhaseNums.length - 1] ?? 7} → Báo cáo`}
             </button>
 
             <button

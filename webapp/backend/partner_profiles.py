@@ -1,0 +1,140 @@
+"""Partner profiles defining document slots, phases, and sample folders."""
+from __future__ import annotations
+
+from typing import Any
+
+from parsers.models import DOC_TYPES
+
+
+def _doc_meta(key: str, label: str | None = None, required: str | None = None) -> dict[str, str]:
+    base = next((d for d in DOC_TYPES if d["key"] == key), {"key": key, "label": key, "required": "false"})
+    return {
+        "key": key,
+        "label": label or base["label"],
+        "required": required if required is not None else base["required"],
+    }
+
+
+PARTNER_PROFILES: dict[str, dict[str, Any]] = {
+    "sam": {
+        "id": "sam",
+        "name": "SAM'S CLUB",
+        "short_name": "SAM",
+        "subtitle": "Export Audit • P1 → P7",
+        "sample_folder": "SAM document",
+        "sample_title": "Audit Xuất Khẩu SAM • IPO26102600008",
+        "doc_types": [
+            _doc_meta("contract_word"),
+            _doc_meta("po_customer"),
+            _doc_meta("excel_inv_pl"),
+            _doc_meta("commercial_invoice"),
+            _doc_meta("phyto"),
+            _doc_meta("co"),
+            _doc_meta("bol"),
+            _doc_meta("doc_report"),
+            _doc_meta("co_lot_list"),
+        ],
+        "phases": [
+            {"num": 1, "name": "P1: Chuẩn bị & nguồn gốc", "desc": "Gom đủ bộ chứng từ, xác định Source of Truth và Container/Seal"},
+            {"num": 2, "name": "P2: Contract ↔ Excel Invoice-PL", "desc": "Thông tin shipper, consignee và dòng hàng"},
+            {"num": 3, "name": "P3: Cảng, lộ trình & IPO", "desc": "Đối chiếu cảng, lộ trình và mã IPO"},
+            {"num": 4, "name": "P4: Report ↔ Shelf Life", "desc": "Đối chiếu MFG và số thùng của Report với Shelf Life"},
+            {"num": 5, "name": "P5: IPO PDF / Contract ↔ Phyto", "desc": "Đối chiếu tên hàng từ IPO PDF và N.W./G.W. từ Contract workbook"},
+            {"num": 6, "name": "P6: CO ↔ BOL", "desc": "Đối chiếu ngày đi, cảng dỡ và tàu"},
+            {"num": 7, "name": "P7: CO ↔ Contract", "desc": "Đối chiếu cảng/lộ trình"},
+        ],
+        "default_thresholds": {1: 80.0, 2: 80.0, 3: 50.0, 4: 80.0, 5: 80.0, 6: 80.0, 7: 50.0},
+    },
+    "dollarama": {
+        "id": "dollarama",
+        "name": "DOLLARAMA L.P.",
+        "short_name": "DOLLARAMA",
+        "subtitle": "Export Audit • P1 → P6",
+        "sample_folder": r"EX2611-33, PO#4510559492 & 4510559493\EX2611-33, PO#4510559492 & 4510559493",
+        "sample_title": "Audit Xuất Khẩu DOLLARAMA • EX2611-33",
+        "doc_types": [
+            _doc_meta("contract_word", "Contract (Excel)", "true"),
+            _doc_meta("po_customer", "SO / PO khách hàng (PDF)", "true"),
+            _doc_meta("excel_inv_pl", "Excel Packing List / Inv", "true"),
+            _doc_meta("commercial_invoice", "Commercial Invoice (PDF)", "true"),
+            _doc_meta("packing_list", "Packing List (PDF)", "true"),
+            _doc_meta("co", "CO CPTPP (PDF / Excel)", "true"),
+            _doc_meta("bol", "BOL Draft (ONE Line)", "true"),
+            _doc_meta("coa", "COA (Certificate of Analysis)", "false"),
+            _doc_meta("co_lot_list", "Lot Code List (Excel)", "false"),
+        ],
+        "phases": [
+            {"num": 1, "name": "P1: Chuẩn bị & PO/SO", "desc": "Gom chứng từ Dollarama, kiểm tra mã PO/SO và ngày phát hành"},
+            {"num": 2, "name": "P2: Contract ↔ INV & PKL", "desc": "Đối chiếu Shipper, Consignee, Tên hàng, Qty, N.W. và Total"},
+            {"num": 3, "name": "P3: Cảng, lộ trình & tàu", "desc": "Đối chiếu cảng xếp/dỡ (HCMC → Montreal) và tên tàu"},
+            {"num": 4, "name": "P4: BOL ↔ PKL / INV", "desc": "Đối chiếu Container/Seal, số thùng và trọng lượng"},
+            {"num": 5, "name": "P5: COA ↔ Lot Code List", "desc": "Đối chiếu số Invoice, Container, kết quả COA và Lot"},
+            {"num": 6, "name": "P6: CO CPTPP ↔ INV / BOL", "desc": "Đối chiếu Exporter, Importer, Invoice# và mô tả hàng trên CO"},
+        ],
+        "default_thresholds": {1: 80.0, 2: 80.0, 3: 50.0, 4: 80.0, 5: 80.0, 6: 50.0},
+    },
+    "dan_d_food": {
+        "id": "dan_d_food",
+        "name": "DAN-D FOODS / LONDON DRUGS",
+        "short_name": "DAN-D FOOD",
+        "subtitle": "Export Audit • P1 → P5",
+        "sample_folder": r"EX2611-34, PO#310845\EX2611-34, PO#310845",
+        "sample_title": "Audit Xuất Khẩu DAN-D FOOD • EX2611-34",
+        "doc_types": [
+            _doc_meta("contract_word", "Contract (Excel)", "true"),
+            _doc_meta("po_customer", "Purchase Order (PDF)", "true"),
+            _doc_meta("excel_inv_pl", "P Inv (Excel)", "true"),
+            _doc_meta("commercial_invoice", "Commercial Invoice (PDF)", "true"),
+            _doc_meta("packing_list", "Packing List (PDF)", "true"),
+            _doc_meta("co", "CO CPTPP (PDF / Excel)", "true"),
+            _doc_meta("bol", "Telex HBL (Bill of Lading)", "true"),
+        ],
+        "phases": [
+            {"num": 1, "name": "P1: Chuẩn bị & Purchase Orders", "desc": "Gom chứng từ Dan-D Food / London Drugs, kiểm tra PO# & Invoice#"},
+            {"num": 2, "name": "P2: Contract ↔ P Inv / INV / PKL", "desc": "Đối chiếu Shipper, Consignee, Qty, N.W. và Total Amount"},
+            {"num": 3, "name": "P3: Cảng, lộ trình & tàu", "desc": "Đối chiếu cảng xếp/dỡ (Saigon → Vancouver) và tàu"},
+            {"num": 4, "name": "P4: Telex HBL ↔ PKL / INV", "desc": "Đối chiếu Container, Seal, Qty và Gross Weight"},
+            {"num": 5, "name": "P5: CO CPTPP ↔ INV / PO", "desc": "Đối chiếu PO#, Invoice#, Exporter và Importer trên CO"},
+        ],
+        "default_thresholds": {1: 80.0, 2: 80.0, 3: 50.0, 4: 80.0, 5: 50.0},
+    },
+    "loblaw": {
+        "id": "loblaw",
+        "name": "LOBLAWS INC.",
+        "short_name": "LOBLAW",
+        "subtitle": "Export Audit • P1 → P4",
+        "sample_folder": r"EX2612-11, PO#488665675635261002, SODO2610.111, loaded Dec 07\EX2612-11, PO#488665675635261002, SODO2610.111, loaded Dec 07",
+        "sample_title": "Audit Xuất Khẩu LOBLAW • EX2612-11",
+        "doc_types": [
+            _doc_meta("contract_word", "Contract (Excel)", "true"),
+            _doc_meta("excel_inv_pl", "Copy of P Inv (Excel)", "true"),
+            _doc_meta("commercial_invoice", "Commercial Invoice (PDF)", "true"),
+            _doc_meta("packing_list", "Packing List (PDF)", "true"),
+            _doc_meta("bol", "FCR (Forwarder's Cargo Receipt)", "true"),
+        ],
+        "phases": [
+            {"num": 1, "name": "P1: Chuẩn bị & PO/Contract", "desc": "Kiểm tra số PO, số hợp đồng (SODO) và ngày phát hành"},
+            {"num": 2, "name": "P2: Contract ↔ P Inv / INV / PKL", "desc": "Đối chiếu Shipper, Consignee, Tên hàng, Qty, N.W. và Total"},
+            {"num": 3, "name": "P3: Cảng, lộ trình & tàu", "desc": "Đối chiếu cảng xếp/dỡ (HCMC → Vancouver) và tên tàu"},
+            {"num": 4, "name": "P4: FCR ↔ PKL / INV", "desc": "Đối chiếu Container/Seal, Qty, G.W. và Onboard Date"},
+        ],
+        "default_thresholds": {1: 80.0, 2: 80.0, 3: 50.0, 4: 80.0},
+    },
+}
+
+
+def get_partner_profile(partner_id: str | None) -> dict[str, Any]:
+    key = (partner_id or "sam").strip().lower()
+    return PARTNER_PROFILES.get(key, PARTNER_PROFILES["sam"])
+
+
+def get_partner_phase_definitions(partner_id: str | None) -> list[dict[str, Any]]:
+    return list(get_partner_profile(partner_id)["phases"])
+
+
+def get_partner_active_phase_nums(partner_id: str | None) -> list[int]:
+    return [int(p["num"]) for p in get_partner_phase_definitions(partner_id)]
+
+
+def get_partner_doc_types(partner_id: str | None) -> list[dict[str, str]]:
+    return list(get_partner_profile(partner_id)["doc_types"])

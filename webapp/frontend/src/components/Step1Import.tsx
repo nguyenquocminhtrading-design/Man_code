@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { getPartnerConfig, type PartnerId } from '../config/partners';
 import type { AuditDocument, SessionDetail } from '../types/audit';
 
 interface BatchUploadItem {
@@ -22,6 +23,7 @@ interface BatchUploadItem {
 }
 
 interface Step1ImportProps {
+  selectedPartner: PartnerId;
   session: SessionDetail | null;
   onSessionLoaded: (session: SessionDetail) => void;
   onProceedToAudit: () => void;
@@ -74,8 +76,10 @@ const FIELD_LABELS: Record<string, string> = {
   phyto_item_name: 'Tên hàng trên Phyto',
 };
 
-export function Step1Import({ session, onSessionLoaded, onProceedToAudit }: Step1ImportProps) {
-  const [title, setTitle] = useState('Audit Xuất Khẩu • Lô Hàng Mới');
+export function Step1Import({ selectedPartner, session, onSessionLoaded, onProceedToAudit }: Step1ImportProps) {
+  const partner = getPartnerConfig(session?.partner_id || selectedPartner);
+  const docSlots = partner.docSlots;
+  const [title, setTitle] = useState(partner.defaultSessionTitle);
   const [poSource, setPoSource] = useState('po_customer');
   const [contractSource, setContractSource] = useState('contract_word');
   const [loading, setLoading] = useState(false);
@@ -87,7 +91,7 @@ export function Step1Import({ session, onSessionLoaded, onProceedToAudit }: Step
     setLoading(true);
     setError('');
     try {
-      const data = await api.loadSample();
+      const data = await api.loadSample(selectedPartner);
       onSessionLoaded(data);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Lỗi nạp bộ mẫu');
@@ -100,7 +104,11 @@ export function Step1Import({ session, onSessionLoaded, onProceedToAudit }: Step
     setLoading(true);
     setError('');
     try {
-      const data = await api.createSession(title, { po: poSource, contract: contractSource });
+      const data = await api.createSession(title, {
+        partner_id: selectedPartner,
+        po: poSource,
+        contract: contractSource,
+      });
       onSessionLoaded(data);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Lỗi tạo phiên audit');
@@ -115,7 +123,11 @@ export function Step1Import({ session, onSessionLoaded, onProceedToAudit }: Step
     try {
       let current = session;
       if (!current) {
-        current = await api.createSession(title, { po: poSource, contract: contractSource });
+        current = await api.createSession(title, {
+          partner_id: selectedPartner,
+          po: poSource,
+          contract: contractSource,
+        });
       }
       const updated = await api.uploadDoc(current.session.id, docType, file);
       onSessionLoaded(updated);
@@ -131,7 +143,10 @@ export function Step1Import({ session, onSessionLoaded, onProceedToAudit }: Step
     setLoading(true);
     setError('');
     try {
-      const suggestions = await api.classifyFiles(files.map((file) => file.name));
+      const suggestions = await api.classifyFiles(
+        files.map((file) => file.name),
+        selectedPartner
+      );
       setBatchFiles(
         files.map((file, index) => {
           const suggestedDocType = suggestions[index]?.doc_type ?? null;
@@ -195,7 +210,11 @@ export function Step1Import({ session, onSessionLoaded, onProceedToAudit }: Step
     try {
       let current = session;
       if (!current) {
-        current = await api.createSession(title, { po: poSource, contract: contractSource });
+        current = await api.createSession(title, {
+          partner_id: selectedPartner,
+          po: poSource,
+          contract: contractSource,
+        });
       }
       const updated = await api.uploadBatch(
         current.session.id,
@@ -227,9 +246,9 @@ export function Step1Import({ session, onSessionLoaded, onProceedToAudit }: Step
               <Shield className="w-3.5 h-3.5" />
               P1 • Chuẩn bị & Xác định Source of Truth
             </div>
-            <h1 className="text-xl font-bold text-dof-navy">Nạp Bộ Chứng Từ Xuất Khẩu</h1>
+            <h1 className="text-xl font-bold text-dof-navy">Nạp Bộ Chứng Từ • {partner.fullName}</h1>
             <p className="text-sm text-slate-600 mt-1">
-              Chọn một batch gồm nhiều file. Hệ thống gợi ý phân loại theo tên để bạn rà soát trước khi nạp vào P1 → P2 → P3 → P4 → P5 → P6 → P7.
+              {partner.subtitle} — Chọn nhiều file để hệ thống tự gợi ý phân loại theo bộ chứng từ của {partner.shortName}.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
@@ -240,7 +259,7 @@ export function Step1Import({ session, onSessionLoaded, onProceedToAudit }: Step
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-dof-navy text-white text-sm font-semibold hover:bg-dof-navy-dark transition-colors disabled:opacity-50 shadow-sm"
             >
               {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4 text-amber-300" />}
-              Nạp bộ mẫu IPO26102600008
+              {partner.sampleButton}
             </button>
             {session && (
               <button
@@ -337,7 +356,7 @@ export function Step1Import({ session, onSessionLoaded, onProceedToAudit }: Step
                     <div className="break-all text-xs font-semibold text-slate-800">{item.file.name}</div>
                     <div className={`mt-1 text-[11px] ${item.suggestedDocType ? 'text-emerald-700' : 'text-amber-700'}`}>
                       {item.suggestedDocType
-                        ? `Gợi ý theo tên: ${DEFAULT_DOC_SLOTS.find((slot) => slot.key === item.suggestedDocType)?.label ?? item.suggestedDocType}`
+                        ? `Gợi ý theo tên: ${docSlots.find((slot) => slot.key === item.suggestedDocType)?.label ?? item.suggestedDocType}`
                         : 'Chưa nhận dạng được tên — vui lòng chọn loại chứng từ'}
                     </div>
                   </div>
@@ -348,7 +367,7 @@ export function Step1Import({ session, onSessionLoaded, onProceedToAudit }: Step
                     className="w-full rounded-lg border border-dof-border bg-white px-3 py-2 text-xs"
                   >
                     <option value="">Chọn loại chứng từ</option>
-                    {DEFAULT_DOC_SLOTS.map((slot) => (
+                    {docSlots.map((slot) => (
                       <option key={slot.key} value={slot.key}>{slot.label}</option>
                     ))}
                   </select>
@@ -404,9 +423,9 @@ export function Step1Import({ session, onSessionLoaded, onProceedToAudit }: Step
         )}
       </div>
 
-      {/* 9 Document Slots Grid */}
+      {/* Document Slots Grid */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        {DEFAULT_DOC_SLOTS.map((slot) => {
+        {docSlots.map((slot) => {
           const docs = docMap.get(slot.key) ?? [];
           const isUploading = uploadingKey === slot.key;
           const parseStatusClass =

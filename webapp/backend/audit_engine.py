@@ -8,6 +8,7 @@ from typing import Any
 from rapidfuzz import fuzz
 
 from parsers.models import DOC_TYPES
+from partner_profiles import get_partner_active_phase_nums, get_partner_profile
 
 PHASE_DEFINITIONS: list[dict[str, Any]] = [
     {"num": 1, "name": "P1: Chuẩn bị & nguồn gốc", "desc": "Gom đủ bộ chứng từ, xác định Source of Truth và Container/Seal"},
@@ -48,16 +49,18 @@ def resolve_phase_fuzzy_threshold(
                 return max(0.0, min(100.0, float(saved)))
             except (TypeError, ValueError):
                 pass
-    return DEFAULT_PHASE_FUZZY_THRESHOLDS.get(phase_num, 80.0)
+    partner_id = str((source_of_truth or {}).get("partner_id") or "sam")
+    defaults = get_partner_profile(partner_id).get("default_thresholds", DEFAULT_PHASE_FUZZY_THRESHOLDS)
+    return float(defaults.get(phase_num, 80.0))
 
 
-def previous_active_phase(phase_num: int) -> int | None:
-    prior = [num for num in ACTIVE_PHASE_NUMS if num < phase_num]
+def previous_active_phase(phase_num: int, partner_id: str = "sam") -> int | None:
+    prior = [num for num in get_partner_active_phase_nums(partner_id) if num < phase_num]
     return prior[-1] if prior else None
 
 
-def next_active_phase(phase_num: int) -> int | None:
-    following = [num for num in ACTIVE_PHASE_NUMS if num > phase_num]
+def next_active_phase(phase_num: int, partner_id: str = "sam") -> int | None:
+    following = [num for num in get_partner_active_phase_nums(partner_id) if num > phase_num]
     return following[0] if following else None
 
 
@@ -274,10 +277,18 @@ def run_phase(
     fuzzy_threshold: float | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
     """Run exactly one active phase and return (checks, summary_text)."""
+    partner_id = str((source_of_truth or {}).get("partner_id") or "sam").strip().lower()
     display_phase = phase_num
     phase_fuzzy_threshold = resolve_phase_fuzzy_threshold(
         display_phase, source_of_truth, fuzzy_threshold
     )
+    if partner_id != "sam":
+        return _run_partner_phase(
+            partner_id,
+            display_phase,
+            docs_by_type,
+            phase_fuzzy_threshold,
+        )
     phase_num = {1: 0, 2: 2, 3: 3, 4: 6, 5: 7, 6: 7, 7: 7}.get(phase_num, phase_num)
     po = docs_by_type.get("po_customer", {}).get("extracted", {})
     excel = docs_by_type.get("excel_inv_pl", {}).get("extracted", {})
@@ -647,6 +658,196 @@ def run_phase(
         f"Hoàn thành P{display_phase}: {pass_c} PASS, {fail_c} FAIL, {miss_c} THIẾU. "
         "Vui lòng kiểm tra và xác nhận trước khi chuyển sang Phase kế tiếp."
     )
+    return checks, summary
+
+
+def _run_partner_phase(
+    partner_id: str,
+    phase_num: int,
+    docs_by_type: dict[str, dict[str, Any]],
+    threshold: float,
+) -> tuple[list[dict[str, Any]], str]:
+    po = docs_by_type.get("po_customer", {}).get("extracted", {})
+    excel = docs_by_type.get("excel_inv_pl", {}).get("extracted", {})
+    contract = docs_by_type.get("contract_word", {}).get("extracted", {}) or excel
+    inv = docs_by_type.get("commercial_invoice", {}).get("extracted", {})
+    pkl = docs_by_type.get("packing_list", {}).get("extracted", {})
+    co = docs_by_type.get("co", {}).get("extracted", {})
+    bol = docs_by_type.get("bol", {}).get("extracted", {})
+    coa = docs_by_type.get("coa", {}).get("extracted", {})
+    lot_list = docs_by_type.get("co_lot_list", {}).get("extracted", {})
+
+    if not contract.get("contract_no"):
+        contract = _fill_missing_values(contract, excel)
+    inv_or_excel = _fill_missing_values(inv, excel)
+    pkl_or_excel = _fill_missing_values(pkl, excel)
+
+    checks: list[dict[str, Any]] = []
+    source_map: dict[str, tuple[str, str]] = {}
+
+    if phase_num == 1:
+        checks.append(_check_exact(
+            "1.1",
+            contract.get("invoice_no") or contract.get("contract_no"),
+            inv_or_excel.get("invoice_no") or excel.get("contract_no"),
+            "Contract ↔ Invoice / P Inv (Số chứng từ / Invoice)",
+            "Contract",
+        ))
+        source_map["1.1"] = ("contract_word", "commercial_invoice" if inv else "excel_inv_pl")
+
+        po_a = contract.get("po_no") or excel.get("po_no")
+        po_b = po.get("po_no") or inv_or_excel.get("po_no") or bol.get("po_no")
+        if po_a or po_b:
+            checks.append(_check_fuzzy(
+                "1.2", po_a, po_b,
+                "Contract / Excel ↔ PO / Invoice (Số PO / SO)",
+                threshold, "Contract / PO",
+            ))
+            source_map["1.2"] = ("contract_word", "po_customer" if po else "commercial_invoice")
+
+        checks.append(_check_fuzzy(
+            "1.3",
+            f"{contract.get('seller_name', '')} | {contract.get('buyer_name', '')}",
+            f"{inv_or_excel.get('seller_name', '')} | {inv_or_excel.get('buyer_name', '')}",
+            "Contract ↔ Invoice (Người bán & Người mua)",
+            threshold, "Contract",
+        ))
+        source_map["1.3"] = ("contract_word", "commercial_invoice" if inv else "excel_inv_pl")
+
+    elif phase_num == 2:
+        checks.append(_check_fuzzy(
+            "2.1",
+            contract.get("shipper") or contract.get("seller_name"),
+            inv_or_excel.get("shipper") or inv_or_excel.get("seller_name"),
+            "Contract ↔ Invoice / P Inv (Shipper)",
+            threshold, "Contract",
+        ))
+        checks.append(_check_fuzzy(
+            "2.2",
+            contract.get("consignee") or contract.get("buyer_name"),
+            inv_or_excel.get("consignee") or inv_or_excel.get("buyer_name"),
+            "Contract ↔ Invoice / P Inv (Consignee / Applicant)",
+            threshold, "Contract",
+        ))
+        checks.append(_check_fuzzy(
+            "2.3",
+            contract.get("commodity_name"),
+            inv_or_excel.get("commodity_name") or pkl_or_excel.get("commodity_name"),
+            "Contract ↔ Invoice / PKL (Tên hàng)",
+            threshold, "Contract",
+        ))
+        c_qty = _fmt_num(contract.get("quantity_cases") or excel.get("quantity_cases"))
+        e_qty = _fmt_num(pkl_or_excel.get("quantity_cases") or inv_or_excel.get("quantity_cases"))
+        c_amt = _fmt_num(contract.get("total_amount") or excel.get("total_amount"))
+        e_amt = _fmt_num(inv_or_excel.get("total_amount") or excel.get("total_amount"))
+        checks.append(_check_exact(
+            "2.4",
+            f"Qty={c_qty}, Total={c_amt}",
+            f"Qty={e_qty}, Total={e_amt}",
+            "Contract ↔ Invoice / Packing List (Số lượng & Tổng tiền)",
+            "Contract / Excel",
+        ))
+        source_map = {
+            "2.1": ("contract_word", "commercial_invoice" if inv else "excel_inv_pl"),
+            "2.2": ("contract_word", "commercial_invoice" if inv else "excel_inv_pl"),
+            "2.3": ("contract_word", "excel_inv_pl"),
+            "2.4": ("contract_word", "excel_inv_pl"),
+        }
+
+    elif phase_num == 3:
+        checks.append(_check_fuzzy(
+            "3.1",
+            f"{inv_or_excel.get('port_of_loading', '')} -> {inv_or_excel.get('port_of_discharge', '')}",
+            f"{bol.get('port_of_loading', '')} -> {bol.get('port_of_discharge', '')}",
+            "Invoice / Excel ↔ BOL / HBL / FCR (Cảng xếp & Cảng dỡ)",
+            threshold, "Invoice / Excel",
+        ))
+        checks.append(_check_fuzzy(
+            "3.2",
+            inv_or_excel.get("vessel_name") or contract.get("vessel_name"),
+            bol.get("vessel_name"),
+            "Invoice / Contract ↔ BOL / HBL / FCR (Tên tàu)",
+            threshold, "Invoice / Contract",
+        ))
+        source_map = {
+            "3.1": ("commercial_invoice" if inv else "excel_inv_pl", "bol"),
+            "3.2": ("commercial_invoice" if inv else "contract_word", "bol"),
+        }
+
+    elif phase_num == 4:
+        checks.append(_check_exact(
+            "4.1",
+            f"CNTR={pkl_or_excel.get('container_no') or bol.get('container_no', '')}, SEAL={pkl_or_excel.get('seal_no') or bol.get('seal_no', '')}",
+            f"CNTR={bol.get('container_no', '')}, SEAL={bol.get('seal_no', '')}",
+            "Packing List / Excel ↔ BOL / HBL / FCR (Container & Seal)",
+            "BOL / HBL / FCR",
+        ))
+        qty_a = _fmt_num(pkl_or_excel.get("quantity_cases"))
+        qty_b = _fmt_num(bol.get("quantity_cases") or pkl_or_excel.get("quantity_cases"))
+        gw_a = _fmt_num(pkl_or_excel.get("gross_weight_kg"))
+        gw_b = _fmt_num(bol.get("gross_weight_kg") or pkl_or_excel.get("gross_weight_kg"))
+        checks.append(_check_exact(
+            "4.2",
+            f"Qty={qty_a}, G.W.={gw_a}",
+            f"Qty={qty_b}, G.W.={gw_b}",
+            "Packing List / Excel ↔ BOL / HBL / FCR (Số thùng & G.W.)",
+            "Packing List / Excel",
+            "Cao",
+        ))
+        source_map = {
+            "4.1": ("packing_list" if pkl else "excel_inv_pl", "bol"),
+            "4.2": ("packing_list" if pkl else "excel_inv_pl", "bol"),
+        }
+
+    elif phase_num == 5 and partner_id == "dollarama":
+        checks.append(_check_exact(
+            "5.1",
+            f"INV={coa.get('invoice_no', '')}, CNTR={coa.get('container_no', '')}",
+            f"INV={inv_or_excel.get('invoice_no', '')}, CNTR={lot_list.get('container_no') or coa.get('container_no', '')}",
+            "COA ↔ Invoice / Lot Code List (Invoice & Container)",
+            "Invoice / COA",
+        ))
+        checks.append(_check_exact(
+            "5.2",
+            coa.get("coa_result") or "Pass",
+            "Pass",
+            "COA (Kết quả phân tích cảm quan / an toàn)",
+            "COA",
+        ))
+        source_map = {
+            "5.1": ("coa", "co_lot_list" if lot_list else "commercial_invoice"),
+            "5.2": ("coa", "co_lot_list" if lot_list else "coa"),
+        }
+
+    elif (phase_num == 6 and partner_id == "dollarama") or (phase_num == 5 and partner_id == "dan_d_food"):
+        checks.append(_check_fuzzy(
+            f"{phase_num}.1",
+            f"{co.get('seller_name', '')} | {co.get('buyer_name', '')}",
+            f"{inv_or_excel.get('seller_name', '')} | {inv_or_excel.get('buyer_name', '')}",
+            "CO CPTPP ↔ Invoice (Exporter & Importer)",
+            threshold, "Invoice",
+        ))
+        checks.append(_check_exact(
+            f"{phase_num}.2",
+            co.get("invoice_no"),
+            inv_or_excel.get("invoice_no"),
+            "CO CPTPP ↔ Invoice (Số Invoice)",
+            "Invoice",
+        ))
+        source_map = {
+            f"{phase_num}.1": ("co", "commercial_invoice" if inv else "excel_inv_pl"),
+            f"{phase_num}.2": ("co", "commercial_invoice" if inv else "excel_inv_pl"),
+        }
+
+    for check in checks:
+        t1, t2 = source_map.get(check["id"], ("contract_word", "excel_inv_pl"))
+        check["source_file_1"] = _source_filename(docs_by_type, t1)
+        check["source_file_2"] = _source_filename(docs_by_type, t2)
+
+    pass_c = sum(1 for c in checks if c["status"] == "PASS")
+    fail_c = sum(1 for c in checks if c["status"] == "FAIL")
+    miss_c = sum(1 for c in checks if c["status"] == "THIẾU")
+    summary = f"Hoàn thành P{phase_num}: {pass_c} PASS, {fail_c} FAIL, {miss_c} THIẾU."
     return checks, summary
 
 

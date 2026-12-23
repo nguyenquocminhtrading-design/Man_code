@@ -71,6 +71,7 @@ export interface PhaseDef {
 
 export interface SessionDetail {
   session: AuditSession;
+  partner_id?: string;
   documents: AuditDocument[];
   phases: PhaseResult[];
   phase_definitions: PhaseDef[];

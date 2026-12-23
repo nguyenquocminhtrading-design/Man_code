@@ -17,16 +17,19 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 
 export const api = {
   listSessions: () => request<AuditSession[]>('/api/sessions'),
-  createSession: (title: string, source_of_truth: Record<string, string>) =>
+  createSession: (title: string, source_of_truth: Record<string, unknown>) =>
     request<SessionDetail>('/api/sessions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ title, source_of_truth }),
     }),
   getSession: (id: string) => request<SessionDetail>(`/api/sessions/${id}`),
-  loadSample: () => request<SessionDetail>('/api/sessions/load-sample', { method: 'POST' }),
-  classifyFiles: (filenames: string[]) =>
-    request<FilenameClassification[]>('/api/classify-files', {
+  loadSample: (partnerId = 'sam') =>
+    request<SessionDetail>(`/api/sessions/load-sample?partner_id=${encodeURIComponent(partnerId)}`, {
+      method: 'POST',
+    }),
+  classifyFiles: (filenames: string[], partnerId = 'sam') =>
+    request<FilenameClassification[]>(`/api/classify-files?partner_id=${encodeURIComponent(partnerId)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ filenames }),

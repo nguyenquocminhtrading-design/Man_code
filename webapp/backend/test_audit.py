@@ -496,3 +496,32 @@ def test_phase_four_supports_single_file_report_or_shelf_life() -> None:
     checks_shelf, _ = run_phase(4, shelf_only, {})
     assert {c["id"]: c["status"] for c in checks_shelf} == {"4.1": "PASS", "4.2": "PASS"}
     assert "Chế độ 1 file (Shelf Life)" in checks_shelf[0]["bằng_chứng"]
+
+
+def test_partner_workflows_sample_end_to_end() -> None:
+    client = TestClient(app)
+    for partner_id, expected_phases in (
+        ("dollarama", [1, 2, 3, 4, 5, 6]),
+        ("dan_d_food", [1, 2, 3, 4, 5]),
+        ("loblaw", [1, 2, 3, 4]),
+    ):
+        r = client.post(f"/api/sessions/load-sample?partner_id={partner_id}")
+        assert r.status_code == 200, f"{partner_id}: {r.text}"
+        detail = r.json()
+        sid = detail["session"]["id"]
+        assert detail["partner_id"] == partner_id
+        assert [p["num"] for p in detail["phase_definitions"]] == expected_phases
+
+        for p in expected_phases:
+            r_run = client.post(f"/api/sessions/{sid}/phases/{p}/run")
+            assert r_run.status_code == 200
+            r_conf = client.post(f"/api/sessions/{sid}/phases/{p}/confirm")
+            assert r_conf.status_code == 200
+
+        rep = client.get(f"/api/sessions/{sid}/report")
+        assert rep.status_code == 200
+        assert rep.json()["total_checks"] >= len(expected_phases) * 2
+
+        xlsx = client.get(f"/api/sessions/{sid}/export-excel")
+        assert xlsx.status_code == 200
+        assert len(xlsx.content) > 1000

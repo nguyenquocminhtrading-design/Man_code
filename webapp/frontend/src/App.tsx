@@ -6,16 +6,30 @@ import { Step1Import } from './components/Step1Import';
 import { Step2AuditPhases } from './components/Step2AuditPhases';
 import { Step3Report } from './components/Step3Report';
 import { WizardStepper } from './components/WizardStepper';
+import type { PartnerId } from './config/partners';
 import type { SessionDetail } from './types/audit';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('wizard');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [selectedPartner, setSelectedPartner] = useState<PartnerId>('sam');
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [currentSession, setCurrentSession] = useState<SessionDetail | null>(null);
 
+  const handleSelectPartner = (partnerId: PartnerId) => {
+    setSelectedPartner(partnerId);
+    const sessionPartner = (currentSession?.partner_id ||
+      (currentSession?.session.source_of_truth?.partner_id as string | undefined) ||
+      'sam') as PartnerId;
+    if (currentSession && sessionPartner !== partnerId) {
+      setCurrentSession(null);
+      setStep(1);
+    }
+    setActiveTab('wizard');
+  };
+
   const handleQuickSample = async () => {
-    const detail = await api.loadSample();
+    const detail = await api.loadSample(selectedPartner);
     setCurrentSession(detail);
     setActiveTab('wizard');
     setStep(2);
@@ -26,6 +40,8 @@ export default function App() {
       <Sidebar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
+        selectedPartner={selectedPartner}
+        onSelectPartner={handleSelectPartner}
         onNewSession={() => {
           setCurrentSession(null);
           setStep(1);
@@ -42,8 +58,15 @@ export default function App() {
             <main className="flex-1 overflow-y-auto">
               {step === 1 && (
                 <Step1Import
+                  selectedPartner={selectedPartner}
                   session={currentSession}
-                  onSessionLoaded={setCurrentSession}
+                  onSessionLoaded={(detail) => {
+                    const p = (detail.partner_id ||
+                      (detail.session.source_of_truth?.partner_id as string | undefined) ||
+                      'sam') as PartnerId;
+                    setSelectedPartner(p);
+                    setCurrentSession(detail);
+                  }}
                   onProceedToAudit={() => setStep(2)}
                 />
               )}
@@ -61,6 +84,10 @@ export default function App() {
           <main className="flex-1 overflow-y-auto">
             <HistoryView
               onOpenSession={(detail) => {
+                const p = (detail.partner_id ||
+                  (detail.session.source_of_truth?.partner_id as string | undefined) ||
+                  'sam') as PartnerId;
+                setSelectedPartner(p);
                 setCurrentSession(detail);
                 setActiveTab('wizard');
                 setStep(2);

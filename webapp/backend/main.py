@@ -32,6 +32,13 @@ from audit_engine import (
 from database import DATA_DIR, dict_from_row, get_connection, init_db
 from parsers import DOC_TYPES, guess_doc_type, parse_document
 from parsers.excel_parser import read_excel_preview
+from partner_profiles import (
+    PARTNER_PROFILES,
+    get_partner_active_phase_nums,
+    get_partner_doc_types,
+    get_partner_phase_definitions,
+    get_partner_profile,
+)
 from report_service import build_final_report, export_report_excel
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -69,7 +76,7 @@ def _startup() -> None:
 
 class CreateSessionReq(BaseModel):
     title: str = "Phiên Audit Xuất Khẩu"
-    source_of_truth: dict[str, str] = {"po": "po_customer", "contract": "contract_word"}
+    source_of_truth: dict[str, Any] = {"partner_id": "sam", "po": "po_customer", "contract": "contract_word"}
 
 
 class ClassifyFilesReq(BaseModel):
@@ -113,12 +120,14 @@ def _get_session_detail(session_id: str) -> dict[str, Any]:
                 "SELECT * FROM phase_results WHERE session_id = ? ORDER BY phase_num", (session_id,)
             ).fetchall()
         ]
+    partner_id = str((session.get("source_of_truth") or {}).get("partner_id") or "sam")
     return {
         "session": session,
+        "partner_id": partner_id,
         "documents": docs,
         "phases": phases,
-        "phase_definitions": PHASE_DEFINITIONS,
-        "doc_types": DOC_TYPES,
+        "phase_definitions": get_partner_phase_definitions(partner_id),
+        "doc_types": get_partner_doc_types(partner_id),
     }
 
 
@@ -142,10 +151,10 @@ def _get_document_path(session_id: str, document_id: int) -> tuple[dict[str, Any
     return document, file_path
 
 
-def _init_phases_for_session(session_id: str) -> None:
+def _init_phases_for_session(session_id: str, partner_id: str = "sam") -> None:
     now = utc_now_iso()
     with get_connection() as conn:
-        for p in PHASE_DEFINITIONS:
+        for p in get_partner_phase_definitions(partner_id):
             conn.execute(
                 """
                 INSERT OR IGNORE INTO phase_results
@@ -228,13 +237,18 @@ def health() -> dict[str, str]:
     return {"status": "ok", "service": "DOF Export Document Audit"}
 
 
+@app.get("/api/partners")
+def list_partners() -> list[dict[str, Any]]:
+    return list(PARTNER_PROFILES.values())
+
+
 @app.post("/api/classify-files")
-def classify_files(req: ClassifyFilesReq) -> list[dict[str, Any]]:
-    labels = {item["key"]: item["label"] for item in DOC_TYPES}
+def classify_files(req: ClassifyFilesReq, partner_id: str = "sam") -> list[dict[str, Any]]:
+    labels = {item["key"]: item["label"] for item in get_partner_doc_types(partner_id)}
     results = []
     for filename in req.filenames:
         safe_name = Path(filename.replace("\\", "/")).name
-        doc_type = guess_doc_type(safe_name)
+        doc_type = guess_doc_type(safe_name, partner_id)
         results.append(
             {
                 "filename": filename,
@@ -261,6 +275,7 @@ def list_sessions() -> list[dict[str, Any]]:
 def create_session(req: CreateSessionReq) -> dict[str, Any]:
     sid = str(uuid.uuid4())[:8]
     now = utc_now_iso()
+    partner_id = str(req.source_of_truth.get("partner_id") or "sam")
     with get_connection() as conn:
         conn.execute(
             """
@@ -269,7 +284,7 @@ def create_session(req: CreateSessionReq) -> dict[str, Any]:
             """,
             (sid, req.title, json.dumps(req.source_of_truth, ensure_ascii=False), now, now),
         )
-    _init_phases_for_session(sid)
+    _init_phases_for_session(sid, partner_id)
     return _get_session_detail(sid)
 
 
@@ -433,9 +448,14 @@ def download_document(session_id: str, document_id: int) -> FileResponse:
 
 
 @app.post("/api/sessions/load-sample")
-def load_sample_session() -> dict[str, Any]:
-    """Load the 9 real sample files from Man_code/Docs IPO26102600008."""
-    if not SAMPLE_DOCS_DIR.exists():
+def load_sample_session(partner_id: str = "sam") -> dict[str, Any]:
+    """Load sample files for the selected partner (sam, dollarama, dan_d_food, loblaw)."""
+    profile = get_partner_profile(partner_id)
+    resolved_partner = str(profile["id"])
+    sample_dir = (SAMPLE_DOCS_DIR.parent / profile["sample_folder"]).resolve()
+    if resolved_partner == "sam" and not sample_dir.exists() and SAMPLE_DOCS_DIR.exists():
+        sample_dir = SAMPLE_DOCS_DIR
+    if not sample_dir.exists():
         raise HTTPException(
             status_code=404,
             detail=(
@@ -444,8 +464,8 @@ def load_sample_session() -> dict[str, Any]:
             ),
         )
 
-    sample_files = [fpath for fpath in sorted(SAMPLE_DOCS_DIR.iterdir()) if fpath.is_file()]
-    unclassified = [fpath.name for fpath in sample_files if guess_doc_type(fpath.name) is None]
+    sample_files = [fpath for fpath in sorted(sample_dir.iterdir()) if fpath.is_file()]
+    unclassified = [fpath.name for fpath in sample_files if guess_doc_type(fpath.name, resolved_partner) is None]
     if unclassified:
         raise HTTPException(
             status_code=422,
@@ -454,28 +474,29 @@ def load_sample_session() -> dict[str, Any]:
 
     sid = str(uuid.uuid4())[:8]
     now = utc_now_iso()
+    title = profile["sample_title"] if resolved_partner != "sam" else "Audit Bộ Mẫu IPO26102600008 (Sam's Club)"
     with get_connection() as conn:
         conn.execute(
             """
             INSERT INTO audit_sessions (id, title, po_number, contract_no, source_of_truth_json, current_phase, status, created_at, updated_at)
-            VALUES (?, ?, 'IPO26102600008', 'EX2612-98/MP3', ?, 1, 'IN_PROGRESS', ?, ?)
+            VALUES (?, ?, '', '', ?, 1, 'IN_PROGRESS', ?, ?)
             """,
             (
                 sid,
-                "Audit Bộ Mẫu IPO26102600008 (Sam's Club)",
-                json.dumps({"po": "po_customer", "contract": "contract_word"}, ensure_ascii=False),
+                title,
+                json.dumps({"partner_id": resolved_partner, "po": "po_customer", "contract": "contract_word"}, ensure_ascii=False),
                 now,
                 now,
             ),
         )
-    _init_phases_for_session(sid)
+    _init_phases_for_session(sid, resolved_partner)
 
     session_dir = UPLOAD_DIR / sid
     session_dir.mkdir(parents=True, exist_ok=True)
     for fpath in sample_files:
         dest = session_dir / fpath.name
         shutil.copy2(fpath, dest)
-        dtype = guess_doc_type(fpath.name)
+        dtype = guess_doc_type(fpath.name, resolved_partner)
         if dtype is None:
             raise HTTPException(status_code=422, detail=f"Không phân loại được file mẫu: {fpath.name}")
         _save_parsed_doc(sid, dtype, fpath.name, dest)
@@ -489,13 +510,15 @@ def run_single_phase(
     phase_num: int,
     req: RunPhaseReq | None = None,
 ) -> dict[str, Any]:
-    if phase_num not in ACTIVE_PHASE_NUMS:
-        raise HTTPException(status_code=400, detail="Phase không còn trong quy trình hiện tại.")
     detail = _get_session_detail(session_id)
     session = detail["session"]
+    partner_id = str((session.get("source_of_truth") or {}).get("partner_id") or "sam")
+    active_nums = get_partner_active_phase_nums(partner_id)
+    if phase_num not in active_nums:
+        raise HTTPException(status_code=400, detail="Phase không còn trong quy trình hiện tại.")
 
     # Enforce sequential execution: previous phase must be confirmed
-    prev_phase_num = previous_active_phase(phase_num)
+    prev_phase_num = previous_active_phase(phase_num, partner_id)
     if prev_phase_num is not None:
         prev = next((p for p in detail["phases"] if p["phase_num"] == prev_phase_num), None)
         if not prev or not prev["confirmed"]:
@@ -519,8 +542,10 @@ def run_single_phase(
         extracted = current.get("extracted", {}).copy()
         for key, value in doc.get("extracted", {}).items():
             if value not in (None, "", [], {}):
-                if key == "lot_numbers":
+                if key in ("lot_numbers", "po_numbers"):
                     extracted[key] = list(dict.fromkeys([*extracted.get(key, []), *value]))
+                elif key == "po_no" and extracted.get("po_no") and value not in str(extracted["po_no"]):
+                    extracted[key] = f"{extracted['po_no']}; {value}"
                 else:
                     extracted[key] = value
         filenames = [*current["filenames"], doc["filename"]]
@@ -539,7 +564,7 @@ def run_single_phase(
     prior_checks = [
         c
         for p in detail["phases"]
-        if p["phase_num"] in ACTIVE_PHASE_NUMS and p["phase_num"] < phase_num
+        if p["phase_num"] in active_nums and p["phase_num"] < phase_num
         for c in p.get("checks", [])
     ]
     sot = dict(session.get("source_of_truth") or {})
@@ -614,11 +639,12 @@ def update_check(session_id: str, phase_num: int, check_id: str, req: UpdateChec
 
 @app.post("/api/sessions/{session_id}/phases/{phase_num}/confirm")
 def confirm_phase(session_id: str, phase_num: int) -> dict[str, Any]:
-    _get_session_or_404(session_id)
-    if phase_num not in ACTIVE_PHASE_NUMS:
+    session = _get_session_or_404(session_id)
+    partner_id = str((session.get("source_of_truth") or {}).get("partner_id") or "sam")
+    if phase_num not in get_partner_active_phase_nums(partner_id):
         raise HTTPException(status_code=400, detail="Phase không còn trong quy trình hiện tại.")
     now = utc_now_iso()
-    next_phase = next_active_phase(phase_num)
+    next_phase = next_active_phase(phase_num, partner_id)
     session_status = "COMPLETED" if next_phase is None else "IN_PROGRESS"
     with get_connection() as conn:
         conn.execute(

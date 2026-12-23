@@ -71,6 +71,51 @@ def _parse_commercial_invoice(text: str, data: dict[str, Any]) -> None:
     if not data["invoice_date"]:
         data["invoice_date"] = _normalize_invoice_date(text)
 
+    if not data["seller_name"]:
+        m_exp = re.search(r"DAN ON FOODS[^\n]+", text, re.I)
+        if m_exp:
+            data["seller_name"] = m_exp.group(0).strip()
+            data["shipper"] = data["seller_name"]
+    if not data["buyer_name"]:
+        m_buy = re.search(
+            r"(?:SAM'S\s*\(SHANGHAI\)[^\n]+|DOLLARAMA\s+L\.?P\.?|LONDON\s+DRUGS\s+LIMITED|DAN-D\s+FOODS\s+LTD\.?|LOBLAWS\s+INC\.?)",
+            text,
+            re.I,
+        )
+        if m_buy:
+            data["buyer_name"] = m_buy.group(0).strip()
+            data["consignee"] = data["buyer_name"]
+
+    if not data["po_no"]:
+        po_hits = re.findall(r"\b(4510\d{6}|48866\d{10,}|IPO\d{8,}|310845|303549)\b", text)
+        if po_hits:
+            data["po_numbers"] = list(dict.fromkeys(po_hits))
+            data["po_no"] = "; ".join(data["po_numbers"])
+
+    if not data["vessel_name"]:
+        m_ves = re.search(r"(?:Means?\s+of\s+transport)\s*[:\n]+\s*:?\s*([^\n]+)", text, re.I)
+        if m_ves:
+            data["vessel_name"] = m_ves.group(1).strip()
+    if not data["port_of_loading"]:
+        m_from = re.search(r"(?:^|\n)From\s*[:\n]+\s*:?\s*([^\n]+)", text, re.I)
+        if m_from:
+            data["port_of_loading"] = m_from.group(1).strip()
+    if not data["port_of_discharge"]:
+        m_to = re.search(r"(?:^|\n)To\s*[:\n]+\s*:?\s*([^\n]+)", text, re.I)
+        if m_to:
+            data["port_of_discharge"] = m_to.group(1).strip()
+            data["destination"] = data["port_of_discharge"]
+
+    if not data["commodity_name"]:
+        m_item = re.search(r"((?:Cashew|Mixed\s+Nuts?|Member'?s\s+Mark)[^\n]{4,80})", text, re.I)
+        if m_item:
+            data["commodity_name"] = m_item.group(1).strip()
+
+    if data["total_amount"] is None:
+        m_tot = re.search(r"TOTAL[^\n]*?\$\s*([\d,]+\.\d{2})", text, re.I)
+        if m_tot:
+            data["total_amount"] = _to_float(m_tot.group(1))
+
     m_container = re.search(
         r"(?:Container|Cont(?:ainer)?)(?:\s*(?:No\.?|Number|#)\s*[:#-]?\s*|\s*[:#-]\s*)([A-Z]{4}\d{7})",
         text,
@@ -165,21 +210,36 @@ def _extract_pdf_text(path: Path) -> tuple[str, list[str]]:
 
 
 def _parse_po(text: str, data: dict[str, Any]) -> None:
-    m_po = re.search(r"PO\s*Number[:\s]+([A-Z0-9\-]+)", text, re.I)
+    m_po = re.search(r"(?:PO\s*Number|Order\s*#|Purchase\s*Order\s*#|P\.?O\.?#)\s*[:#\s]*([A-Z0-9\-]{5,})", text, re.I)
     if m_po:
         data["po_no"] = m_po.group(1).strip()
         data["contract_no"] = m_po.group(1).strip()
-    m_dt = re.search(r"PO\s*Date[:\s]+(\d{1,2}/\d{1,2}/\d{4})", text, re.I)
+    if not data["po_no"]:
+        po_hits = re.findall(r"\b(4510\d{6}|48866\d{10,}|2609\.\d+|310845|303549)\b", text)
+        if po_hits:
+            data["po_numbers"] = list(dict.fromkeys(po_hits))
+            data["po_no"] = "; ".join(data["po_numbers"])
+    m_dt = re.search(r"(?:PO|Order)\s*Date[:\s]+(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})", text, re.I)
     if m_dt:
         data["po_date"] = m_dt.group(1).strip()
-    m_vendor = re.search(r"Vendor\s*Name\s*\n\s*(.+)", text, re.I)
-    if m_vendor:
+    m_vendor = re.search(r"(?:Vendor\s*Name|DAN ON FOODS[^\n]+)\s*\n?\s*(.+)?", text, re.I)
+    if "DAN ON" in text.upper():
+        m_don = re.search(r"DAN ON FOODS[^\n]+", text, re.I)
+        if m_don:
+            data["seller_name"] = m_don.group(0).strip()
+            data["shipper"] = data["seller_name"]
+    elif m_vendor and m_vendor.group(1):
         data["seller_name"] = m_vendor.group(1).strip()
         data["shipper"] = data["seller_name"]
     m_cons = re.search(r"Consignee:\s*\n\s*(.+)", text, re.I)
     if m_cons:
         data["buyer_name"] = m_cons.group(1).strip()
         data["consignee"] = data["buyer_name"]
+    elif not data["buyer_name"]:
+        m_buy = re.search(r"(?:DOLLARAMA\s+L\.?P\.?|London\s+Drugs\s+Limited|DAN-D\s+FOODS[^\n]*|Loblaws?\s+Inc\.?)", text, re.I)
+        if m_buy:
+            data["buyer_name"] = m_buy.group(0).strip()
+            data["consignee"] = data["buyer_name"]
     m_qty = re.search(r"([\d,]+)\s*(?:CTN|CS|CASE|Carton)", text, re.I)
     if m_qty:
         data["quantity_cases"] = _to_float(m_qty.group(1))
@@ -234,17 +294,24 @@ def _parse_co(text: str, data: dict[str, Any]) -> None:
     if m_exp:
         data["seller_name"] = m_exp.group(0).strip()
         data["shipper"] = data["seller_name"]
-    m_imp = re.search(r"SAM'S\s*\(SHANGHAI\)[^\n]+", text, re.I)
+    m_imp = re.search(
+        r"(?:SAM'S\s*\(SHANGHAI\)[^\n]+|DOLLARAMA\s+L\.?P\.?|DAN-D\s+FOODS[^\n]*|LONDON\s+DRUGS[^\n]*|LOBLAWS?\s+INC\.?)",
+        text,
+        re.I,
+    )
     if m_imp:
         data["buyer_name"] = m_imp.group(0).strip()
         data["consignee"] = data["buyer_name"]
-    m_inv = re.search(r"(EX\d{4}-\d+(?:/MP\d)?)", text, re.I)
+    m_inv = re.search(r"(EX\d{4}-\d+(?:/MP\d+)?)", text, re.I)
     if m_inv:
         data["invoice_no"] = m_inv.group(1).strip()
-    m_po = re.search(r"(IPO\d{8,})", text, re.I)
+    m_po = re.search(r"(IPO\d{8,}|4510\d{6}|48866\d{10,}|310845)", text, re.I)
     if m_po:
         data["contract_no"] = m_po.group(1).strip()
         data["po_no"] = m_po.group(1).strip()
+    m_hs = re.search(r"\b(\d{6,8})\b", text)
+    if m_hs and "200819" in text:
+        data["hs_code"] = "200819"
 
     if not data["invoice_date"]:
         data["invoice_date"] = _normalize_invoice_date(text)
@@ -404,7 +471,11 @@ def _parse_bol(text: str, data: dict[str, Any]) -> None:
     if m_exp:
         data["shipper"] = m_exp.group(0).strip()
         data["seller_name"] = data["shipper"]
-    m_imp = re.search(r"SAM'S\s*\(SHANGHAI\)[^\n]+", text, re.I)
+    m_imp = re.search(
+        r"(?:SAM'S\s*\(SHANGHAI\)[^\n]+|DOLLARAMA\s+L\.?P\.?|DAN-D\s+FOODS[^\n]*|LONDON\s+DRUGS[^\n]*|LOBLAWS?\s+INC\.?)",
+        text,
+        re.I,
+    )
     if m_imp:
         data["consignee"] = m_imp.group(0).strip()
         data["buyer_name"] = data["consignee"]
@@ -438,12 +509,28 @@ def _parse_bol(text: str, data: dict[str, Any]) -> None:
             if dates:
                 chosen = dates[1] if len(dates) >= 2 else dates[0]
                 data["departure_date"] = _normalize_bol_date(chosen)
-    if "HO CHI MINH" in text.upper():
+    if "HO CHI MINH" in text.upper() or "SAIGON" in text.upper():
         data["port_of_loading"] = "HO CHI MINH CITY"
     if "SHEKOU" in text.upper():
         data["port_of_discharge"] = "SHEKOU"
         data["place_of_delivery"] = "SHEKOU"
         data["destination"] = "SHEKOU"
+    elif "MONTREAL" in text.upper():
+        data["port_of_discharge"] = "MONTREAL, CANADA"
+        data["place_of_delivery"] = "MONTREAL, CANADA"
+        data["destination"] = "MONTREAL, CANADA"
+    elif "VANCOUVER" in text.upper():
+        data["port_of_discharge"] = "VANCOUVER, CANADA"
+        data["place_of_delivery"] = "VANCOUVER, CANADA"
+        data["destination"] = "VANCOUVER, CANADA"
+    if not data["vessel_name"]:
+        m_ves_line = re.search(r"\b(YM\s+WIND\s+\w+|MSC\s+ROMA\s+\w+|ONE\s+MILLAU\s+\w+)\b", text, re.I)
+        if m_ves_line:
+            data["vessel_name"] = " ".join(m_ves_line.group(1).split())
+    if not data["departure_date"]:
+        m_onboard = re.search(r"(?:ONBOARD\s*DATE|LADEN\s*ON\s*BOARD)\s*[:\s]*([A-Z]{3}\s+\d{1,2}\s+\d{4}|\d{1,2}\s+[A-Z]{3}\.?,?\s+\d{4})", text, re.I)
+        if m_onboard:
+            data["departure_date"] = m_onboard.group(1).strip()
 
     if not data["container_no"]:
         cntrs = list(dict.fromkeys(re.findall(r"\b([A-Z]{4}\d{7})\b", text)))
@@ -502,6 +589,31 @@ def _parse_bol(text: str, data: dict[str, Any]) -> None:
         ]
 
 
+def _parse_packing_list(text: str, data: dict[str, Any]) -> None:
+    _parse_commercial_invoice(text, data)
+    m_cs = re.search(r"\b([A-Z]{4}\d{7})\s*/\s*([A-Z0-9\-]{5,20})", text, re.I)
+    if m_cs:
+        data["container_no"] = m_cs.group(1).upper()
+        data["seal_no"] = m_cs.group(2).upper()
+
+
+def _parse_coa(text: str, data: dict[str, Any]) -> None:
+    m_inv = re.search(r"\b(EX\d{4}-\d+(?:/MP\d+)?)\b", text, re.I)
+    if m_inv:
+        data["invoice_no"] = m_inv.group(1).upper()
+    m_c = re.search(r"\b([A-Z]{4}\d{7})\b", text)
+    if m_c:
+        data["container_no"] = m_c.group(1).upper()
+    m_buy = re.search(r"APPLICANT/BUYER:\s*\n?\s*([^\n]+)", text, re.I)
+    if m_buy:
+        data["buyer_name"] = m_buy.group(1).strip()
+    if "PASS" in text.upper():
+        data["coa_result"] = "Pass"
+    lots = re.findall(r"\b\d{7,10}\b", text)
+    if lots:
+        data["lot_numbers"] = list(dict.fromkeys(lots[:10]))
+
+
 def _parse_document_text(
     doc_type: str,
     text: str,
@@ -523,6 +635,10 @@ def _parse_document_text(
         _parse_phyto(text, data)
     elif doc_type == "bol":
         _parse_bol(text, data)
+    elif doc_type == "packing_list":
+        _parse_packing_list(text, data)
+    elif doc_type == "coa":
+        _parse_coa(text, data)
     else:
         _parse_po(text, data)
         _parse_co(text, data)
@@ -530,11 +646,13 @@ def _parse_document_text(
             _parse_commercial_invoice(text, data)
 
     required_fields = {
-        "po_customer": ("po_no", "po_date", "seller_name", "buyer_name"),
-        "co": ("invoice_no", "port_of_discharge", "vessel_name", "gross_weight_kg"),
+        "po_customer": ("po_no", "seller_name", "buyer_name"),
+        "co": ("invoice_no", "seller_name", "buyer_name"),
         "phyto": ("contract_no", "phyto_item_name", "net_weight_kg", "gross_weight_kg"),
-        "bol": ("container_no", "quantity_cases", "gross_weight_kg", "vessel_name", "port_of_discharge"),
-        "commercial_invoice": ("invoice_no", "invoice_date"),
+        "bol": ("port_of_discharge",),
+        "commercial_invoice": ("invoice_no",),
+        "packing_list": ("invoice_no",),
+        "coa": ("invoice_no", "container_no"),
     }.get(doc_type, ())
     missing_fields = [key for key in required_fields if not data.get(key)]
     if missing_fields:

@@ -124,6 +124,191 @@ def read_excel_preview(path: Path, row_limit: int = 1500, column_limit: int = 80
     return {"sheets": sheets, "truncated": truncated, "row_limit": row_limit, "column_limit": column_limit}
 
 
+def _parse_generic_trade_workbook(sheets: dict[str, list[list[Any]]], data: dict[str, Any]) -> None:
+    """Extract trade fields from Dollarama / Dan-D Food / Loblaw Contract, PKL, and P Inv workbooks."""
+    preferred_order = [
+        "Invoice TP", "Invoice  ", "Inv", "Pack-Inv", "plist", "Plist", "CONTRACT", "Contract", "BK-HD", "BK-HD "
+    ]
+    ordered_sheets = [sheets[s] for s in preferred_order if s in sheets]
+    for sname, rows in sheets.items():
+        if sname not in preferred_order and "plist (3)" not in sname.lower():
+            ordered_sheets.append(rows)
+
+    for rows in ordered_sheets:
+        for row in rows:
+            cells = [str(v).strip() for v in row if v is not None and str(v).strip()]
+            if not cells:
+                continue
+            joined = " | ".join(cells)
+
+            if not data["invoice_no"]:
+                m_inv = re.search(r"\b(?:No\.\s*)?(EX\d{4}-\d+(?:/MP\d+)?)\b", joined, re.I)
+                if m_inv:
+                    data["invoice_no"] = m_inv.group(1).upper()
+
+            if not data["contract_no"]:
+                m_sodo = re.search(r"\b((?:SODO|SO)\s*\d{4}\.\d+)\b", joined, re.I)
+                if m_sodo:
+                    data["contract_no"] = m_sodo.group(1).replace(" ", "")
+
+            for idx, c in enumerate(cells):
+                cu = c.upper()
+                if cu in ("P.O.#", "P.O#", "PO#", "PO NO", "PO NO.") and idx + 1 < len(cells):
+                    po_val = cells[idx + 1]
+                    if po_val and po_val not in data["po_numbers"] and re.search(r"\d{4,}", po_val):
+                        data["po_numbers"].append(po_val)
+                if any(k in cu for k in ("SHIPPER", "BENIFICIARY", "BENEFICIARY", "SELLER")) and not data["seller_name"]:
+                    for candidate in cells[idx + 1 :]:
+                        if "DAN ON" in candidate.upper():
+                            data["seller_name"] = candidate
+                            break
+                if any(k in cu for k in ("APPLICANT", "CONSIGNEE", "BUYER")) and not data["buyer_name"]:
+                    for candidate in cells[idx + 1 :]:
+                        if any(k in candidate.upper() for k in ("DOLLARAMA", "DAN-D", "LONDON DRUGS", "LOBLAW", "SAM")):
+                            data["buyer_name"] = candidate
+                            break
+                if "CONSIGNEE" in cu and not data["consignee"]:
+                    for candidate in cells[idx + 1 :]:
+                        if len(candidate) > 3:
+                            data["consignee"] = candidate
+                            break
+                if ("MEANS OF TRANSPORT" in cu or "MEAN OF TRANSPORT" in cu) and not data["vessel_name"] and idx + 1 < len(cells):
+                    data["vessel_name"] = cells[idx + 1].lstrip(": ").strip()
+                if cu in ("FROM", "FROM:") and not data["port_of_loading"] and idx + 1 < len(cells):
+                    data["port_of_loading"] = cells[idx + 1].lstrip(": ").strip()
+                if cu in ("TO", "TO:") and not data["port_of_discharge"] and idx + 1 < len(cells):
+                    val = cells[idx + 1].lstrip(": ").strip()
+                    data["port_of_discharge"] = val
+                    data["destination"] = val
+                if "CONTAINER/SEAL" in cu and idx + 1 < len(cells):
+                    m_cs = re.search(r"\b([A-Z]{4}\d{7})\s*/\s*([A-Z0-9\-]{5,20})", cells[idx + 1], re.I)
+                    if m_cs:
+                        data["container_no"] = m_cs.group(1).upper()
+                        data["seal_no"] = m_cs.group(2).upper()
+
+        # Find tabular totals / lines
+        header_idx = next(
+            (
+                i for i, row in enumerate(rows)
+                if _find_column(row, r"Quantity|Qty\s*\(cs\)") is not None
+                and (_find_column(row, r"Description") is not None or _find_column(row, r"Amount|N\.W\.|Net weight") is not None)
+            ),
+            None,
+        )
+        if header_idx is not None:
+            header = rows[header_idx]
+            qty_col = _find_column(header, r"Quantity|Qty\s*\(cs\)")
+            desc_col = _find_column(header, r"Description")
+            price_col = _find_column(header, r"Unit\s*Price|USD/Case|Price")
+            amt_col = _find_column(header, r"Total\s*Amount|Amount")
+            nw_col = _find_column(header, r"Net\s*weight|N\.W\.")
+            gw_col = _find_column(header, r"Gross\s*weight|G\.W\.")
+            po_col = _find_column(header, r"P\.?O\.?#?")
+
+            qty_sum = 0.0
+            amt_sum = 0.0
+            nw_sum = 0.0
+            gw_sum = 0.0
+            names: list[str] = []
+            for row in rows[header_idx + 1 :]:
+                row_txt = " ".join(str(v or "") for v in row).upper()
+                if "TOTAL" in row_txt:
+                    if qty_col is not None and qty_col < len(row):
+                        t_q = _to_float(row[qty_col])
+                        if t_q:
+                            qty_sum = t_q
+                    if amt_col is not None and amt_col < len(row):
+                        t_a = _to_float(row[amt_col])
+                        if t_a:
+                            amt_sum = t_a
+                    if nw_col is not None and nw_col < len(row):
+                        t_n = _to_float(row[nw_col])
+                        if t_n:
+                            nw_sum = t_n
+                    if gw_col is not None and gw_col < len(row):
+                        t_g = _to_float(row[gw_col])
+                        if t_g:
+                            gw_sum = t_g
+                    break
+                q_val = _to_float(row[qty_col]) if qty_col is not None and qty_col < len(row) else None
+                if q_val is None or q_val <= 0:
+                    continue
+                qty_sum += q_val
+                if amt_col is not None and amt_col < len(row):
+                    a_val = _to_float(row[amt_col])
+                    if a_val:
+                        amt_sum += a_val
+                if nw_col is not None and nw_col < len(row):
+                    n_val = _to_float(row[nw_col])
+                    if n_val:
+                        nw_sum += n_val
+                if gw_col is not None and gw_col < len(row):
+                    g_val = _to_float(row[gw_col])
+                    if g_val:
+                        gw_sum += g_val
+                if price_col is not None and price_col < len(row) and data["unit_price"] is None:
+                    data["unit_price"] = _to_float(row[price_col])
+                if desc_col is not None and desc_col < len(row) and row[desc_col]:
+                    d_str = str(row[desc_col]).strip()
+                    if len(d_str) > 4 and d_str not in names:
+                        names.append(d_str)
+                if po_col is not None and po_col < len(row) and row[po_col]:
+                    p_str = str(row[po_col]).strip()
+                    if re.search(r"\d{5,}", p_str) and p_str not in data["po_numbers"]:
+                        data["po_numbers"].append(p_str)
+
+            if qty_sum > 0 and data["quantity_cases"] is None:
+                data["quantity_cases"] = round(qty_sum, 2)
+            if amt_sum > 0 and data["total_amount"] is None:
+                data["total_amount"] = round(amt_sum, 2)
+            if nw_sum > 0 and data["net_weight_kg"] is None:
+                data["net_weight_kg"] = round(nw_sum, 2)
+            if gw_sum > 0 and data["gross_weight_kg"] is None:
+                data["gross_weight_kg"] = round(gw_sum, 2)
+            if names and not data["commodity_name"]:
+                data["commodity_name"] = "; ".join(names)
+
+    if data["po_numbers"] and not data["po_no"]:
+        data["po_no"] = "; ".join(data["po_numbers"])
+    if not data["contract_no"] and data["invoice_no"]:
+        data["contract_no"] = data["invoice_no"]
+    if not data["shipper"] and data["seller_name"]:
+        data["shipper"] = data["seller_name"]
+    if not data["consignee"] and data["buyer_name"]:
+        data["consignee"] = data["buyer_name"]
+
+
+def _parse_lot_code_list(rows: list[list[Any]], data: dict[str, Any]) -> None:
+    lots: list[str] = list(data.get("lot_numbers") or [])
+    qty_sum = 0.0
+    for row in rows:
+        joined = " | ".join(str(v).strip() for v in row if v is not None and str(v).strip())
+        if not joined:
+            continue
+        m_inv = re.search(r"\b(EX\d{4}-\d+(?:/MP\d+)?)\b", joined, re.I)
+        if m_inv and not data["invoice_no"]:
+            data["invoice_no"] = m_inv.group(1).upper()
+        m_c = re.search(r"\b([A-Z]{4}\d{7})\b", joined)
+        if m_c and not data["container_no"]:
+            data["container_no"] = m_c.group(1).upper()
+        for cell in row:
+            cs = str(cell or "").strip()
+            if re.fullmatch(r"\d{7,10}", cs) and cs not in lots:
+                lots.append(cs)
+            if not data["manufacture_date"]:
+                d = _date_from_value(cs) or _date_from_day_month_year(cs)
+                if d and d.startswith("2026"):
+                    data["manufacture_date"] = d
+            if not data["best_before_date"]:
+                d = _date_from_value(cs) or _date_from_day_month_year(cs)
+                if d and (d.startswith("2027") or d.startswith("2028")):
+                    data["best_before_date"] = d
+    if lots:
+        data["lot_numbers"] = lots
+    if qty_sum > 0 and data["quantity_cases"] is None:
+        data["quantity_cases"] = qty_sum
+
+
 def parse_excel_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str, str]:
     """Return (extracted_dict, parse_status, raw_preview)."""
     data = empty_extracted()
@@ -258,8 +443,11 @@ def parse_excel_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str
             if data["invoice_date"]:
                 break
 
+    if not data["invoice_no"] and ("Pack-Inv" in sheets or "Plist" in sheets or "plist" in sheets or "Inv" in sheets or "Invoice TP" in sheets or "Invoice  " in sheets or "CONTRACT" in sheets or "Contract" in sheets):
+        _parse_generic_trade_workbook(sheets, data)
+
     # Parse BBD.xlsx and Shelf life.xlsx (CO list theo lot).
-    if "Sheet4" in sheets or "Shelf Life List" in sheets or doc_type == "co_lot_list":
+    if "Sheet4" in sheets or "Shelf Life List" in sheets or "LOT CODE LIST" in sheets or doc_type == "co_lot_list":
         for sname, rows in sheets.items():
             header_row_idx = next(
                 (
@@ -329,10 +517,15 @@ def parse_excel_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str
                         if re.search(r"^ETD:?$", cs, re.I):
                             data["departure_date"] = str(row[row.index(cell) + 1] or "").strip()
 
+    if "LOT CODE LIST" in sheets and doc_type == "co_lot_list":
+        _parse_lot_code_list(sheets["LOT CODE LIST"], data)
+
     expected_fields = {
         "excel_inv_pl": ("contract_no", "invoice_no", "quantity_cases", "unit_price", "total_amount", "commodity_name"),
         "co_lot_list": ("manufacture_date", "best_before_date", "lot_numbers", "quantity_cases"),
     }.get(doc_type, ())
+    if doc_type == "contract_word":
+        expected_fields = ("contract_no", "seller_name", "buyer_name")
     missing_fields = [key for key in expected_fields if not data.get(key)]
     if missing_fields:
         data["parse_warnings"].append(

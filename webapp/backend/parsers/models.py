@@ -8,10 +8,12 @@ DOC_TYPES: list[dict[str, str]] = [
     {"key": "po_customer", "label": "PO khách hàng", "required": "true"},
     {"key": "excel_inv_pl", "label": "Excel Invoice-Packing List", "required": "true"},
     {"key": "commercial_invoice", "label": "Commercial Invoice", "required": "true"},
+    {"key": "packing_list", "label": "Packing List (PDF)", "required": "false"},
     {"key": "phyto", "label": "Phyto (Phytosanitary Certificate)", "required": "true"},
     {"key": "co", "label": "CO (Certificate of Origin)", "required": "true"},
     {"key": "bol", "label": "BOL (Bill of Lading)", "required": "true"},
     {"key": "doc_report", "label": "File doc report (NSX / BBD) — tùy chọn nếu đã có Shelf life", "required": "false"},
+    {"key": "coa", "label": "COA (Certificate of Analysis)", "required": "false"},
     {"key": "co_lot_list", "label": "CO list theo lot / Shelf life / BBD", "required": "false"},
 ]
 
@@ -53,5 +55,9 @@ def empty_extracted() -> dict[str, Any]:
         "phyto_item_name": "",
         "phyto_net_weight": "",
         "phyto_gross_weight": "",
+        "hs_code": "",
+        "booking_no": "",
+        "po_numbers": [],
+        "coa_result": "",
         "parse_warnings": [],
     }

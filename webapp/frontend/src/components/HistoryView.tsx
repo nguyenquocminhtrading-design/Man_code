@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ArrowRight, Clock, FileText, Loader2 } from 'lucide-react';
 import { api } from '../api/client';
+import { getPartnerConfig } from '../config/partners';
 import type { AuditSession, SessionDetail } from '../types/audit';
 
 interface HistoryViewProps {
@@ -55,8 +56,16 @@ export function HistoryView({ onOpenSession }: HistoryViewProps) {
                 <div className="flex items-center gap-2">
                   <FileText className="w-4 h-4 text-dof-crimson" />
                   <span className="text-sm font-bold text-dof-navy">{s.title}</span>
+                  {(() => {
+                    const p = getPartnerConfig(s.source_of_truth?.partner_id as string | undefined);
+                    return (
+                      <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${p.badgeClass}`}>
+                        {p.shortName}
+                      </span>
+                    );
+                  })()}
                   <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700">
-                    P{s.current_phase}/7
+                    P{s.current_phase}
                   </span>
                 </div>
                 <div className="text-xs text-slate-500 flex items-center gap-3">
