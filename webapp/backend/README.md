@@ -57,6 +57,8 @@ The desktop app is self-contained and local, not an OnlyOffice client. A true On
 
 The runtime flow is: [main.py](./main.py) receives the request, [parsers/\_\_init\_\_.py](./parsers/__init__.py) classifies or dispatches the document to a format parser, [database.py](./database.py) persists the extracted result, [audit_engine.py](./audit_engine.py) compares documents phase by phase, and [report_service.py](./report_service.py) builds the final report and Excel export.
 
+In Step 2, users can review phases individually or run and confirm P1–P7 sequentially with one action before opening the final report. P3.4 checks the IPO reference between the Contract workbook and IPO PDF; P4 uses Shelf Life data without BBD; P5 checks the item name from the IPO PDF and keeps the workbook-to-Phyto weight comparison separate.
+
 | Python file | Responsibility |
 | --- | --- |
 | [main.py](./main.py) | FastAPI routes and application orchestration: sessions, single/batch uploads, filename classification, parse invocation, previews, sequential phase execution, check updates, reports, and static frontend serving. |

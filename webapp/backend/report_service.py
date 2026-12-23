@@ -1,4 +1,4 @@
-"""Final Phase 8 Report Generator (Summary, Risk Matrix, RPA Suggestions, Excel Export)."""
+"""Final audit report generator (summary, risk matrix, RPA suggestions, Excel export)."""
 from __future__ import annotations
 
 import io
@@ -32,9 +32,8 @@ RPA_SUGGESTIONS: list[dict[str, str]] = [
 def build_final_report(session: dict[str, Any], phases: list[dict[str, Any]]) -> dict[str, Any]:
     all_checks: list[dict[str, Any]] = []
     for p in phases:
-        if p.get("phase_num", 0) < 8:
-            for c in p.get("checks", []):
-                all_checks.append({**c, "phase_num": p["phase_num"], "phase_name": p["phase_name"]})
+        for c in p.get("checks", []):
+            all_checks.append({**c, "phase_num": p["phase_num"], "phase_name": p["phase_name"]})
 
     total = len(all_checks)
     passed = sum(1 for c in all_checks if c["status"] == "PASS")

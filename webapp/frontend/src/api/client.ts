@@ -57,6 +57,14 @@ export const api = {
     `/api/sessions/${sessionId}/documents/${documentId}/sheets`,
   documentFileUrl: (sessionId: string, documentId: number) =>
     `/api/sessions/${sessionId}/documents/${documentId}/file`,
+  deleteDoc: (sessionId: string, documentId: number) =>
+    request<SessionDetail>(`/api/sessions/${sessionId}/documents/${documentId}`, {
+      method: 'DELETE',
+    }),
+  deleteAllDocs: (sessionId: string) =>
+    request<SessionDetail>(`/api/sessions/${sessionId}/documents`, {
+      method: 'DELETE',
+    }),
   runPhase: (sessionId: string, phaseNum: number) =>
     request<SessionDetail>(`/api/sessions/${sessionId}/phases/${phaseNum}/run`, {
       method: 'POST',

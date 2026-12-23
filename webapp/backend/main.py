@@ -5,6 +5,7 @@ import json
 import mimetypes
 import os
 import shutil
+import sqlite3
 import uuid
 from io import BytesIO
 from pathlib import Path
@@ -20,7 +21,14 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from xlrd.biffh import XLRDError
 
-from audit_engine import PHASE_DEFINITIONS, run_phase, utc_now_iso
+from audit_engine import (
+    ACTIVE_PHASE_NUMS,
+    PHASE_DEFINITIONS,
+    next_active_phase,
+    previous_active_phase,
+    run_phase,
+    utc_now_iso,
+)
 from database import DATA_DIR, dict_from_row, get_connection, init_db
 from parsers import DOC_TYPES, guess_doc_type, parse_document
 from parsers.excel_parser import read_excel_preview
@@ -183,6 +191,34 @@ def _save_parsed_doc(session_id: str, doc_type: str, filename: str, dest_path: P
     return {"doc_type": doc_type, "filename": filename, "parse_status": parse_status, "extracted": extracted}
 
 
+def _recompute_session_document_ids(conn: sqlite3.Connection, session_id: str) -> None:
+    po_number = ""
+    contract_no = ""
+    rows = conn.execute(
+        """
+        SELECT extracted_json
+        FROM audit_documents
+        WHERE session_id = ?
+        ORDER BY id
+        """,
+        (session_id,),
+    ).fetchall()
+    for row in rows:
+        extracted = json.loads(row["extracted_json"])
+        po_number = po_number or str(extracted.get("po_no") or "")
+        contract_no = contract_no or str(extracted.get("contract_no") or "")
+        if po_number and contract_no:
+            break
+    conn.execute(
+        """
+        UPDATE audit_sessions
+        SET po_number = ?, contract_no = ?, updated_at = ?
+        WHERE id = ?
+        """,
+        (po_number, contract_no, utc_now_iso(), session_id),
+    )
+
+
 @app.get("/api/health")
 def health() -> dict[str, str]:
     return {"status": "ok", "service": "DOF Export Document Audit"}
@@ -307,6 +343,45 @@ async def upload_batch(
     return _get_session_detail(session_id)
 
 
+@app.delete("/api/sessions/{session_id}/documents/{document_id}")
+def delete_document(session_id: str, document_id: int) -> dict[str, Any]:
+    _get_session_or_404(session_id)
+    _, file_path = _get_document_path(session_id, document_id)
+    with get_connection() as conn:
+        conn.execute(
+            "DELETE FROM audit_documents WHERE session_id = ? AND id = ?",
+            (session_id, document_id),
+        )
+        remaining = conn.execute(
+            "SELECT COUNT(*) FROM audit_documents WHERE session_id = ? AND file_path = ?",
+            (session_id, str(file_path)),
+        ).fetchone()[0]
+        if remaining == 0 and file_path.exists():
+            file_path.unlink(missing_ok=True)
+        _recompute_session_document_ids(conn, session_id)
+    return _get_session_detail(session_id)
+
+
+@app.delete("/api/sessions/{session_id}/documents")
+def delete_all_documents(session_id: str) -> dict[str, Any]:
+    _get_session_or_404(session_id)
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT file_path FROM audit_documents WHERE session_id = ?",
+            (session_id,),
+        ).fetchall()
+        conn.execute("DELETE FROM audit_documents WHERE session_id = ?", (session_id,))
+        for row in rows:
+            fp = Path(row["file_path"])
+            if fp.exists():
+                fp.unlink(missing_ok=True)
+        conn.execute(
+            "UPDATE audit_sessions SET po_number = '', contract_no = '', updated_at = ? WHERE id = ?",
+            (utc_now_iso(), session_id),
+        )
+    return _get_session_detail(session_id)
+
+
 @app.get("/api/sessions/{session_id}/documents/{document_id}/preview")
 def preview_document(session_id: str, document_id: int) -> Response:
     document, file_path = _get_document_path(session_id, document_id)
@@ -379,7 +454,7 @@ def load_sample_session() -> dict[str, Any]:
         conn.execute(
             """
             INSERT INTO audit_sessions (id, title, po_number, contract_no, source_of_truth_json, current_phase, status, created_at, updated_at)
-            VALUES (?, ?, 'IPO26102600008', 'EX2612-98/MP3', ?, 0, 'IN_PROGRESS', ?, ?)
+            VALUES (?, ?, 'IPO26102600008', 'EX2612-98/MP3', ?, 1, 'IN_PROGRESS', ?, ?)
             """,
             (
                 sid,
@@ -406,18 +481,19 @@ def load_sample_session() -> dict[str, Any]:
 
 @app.post("/api/sessions/{session_id}/phases/{phase_num}/run")
 def run_single_phase(session_id: str, phase_num: int) -> dict[str, Any]:
-    if phase_num < 0 or phase_num > 8:
-        raise HTTPException(status_code=400, detail="Phase hợp lệ từ 0 đến 8.")
+    if phase_num not in ACTIVE_PHASE_NUMS:
+        raise HTTPException(status_code=400, detail="Phase không còn trong quy trình hiện tại.")
     detail = _get_session_detail(session_id)
     session = detail["session"]
 
     # Enforce sequential execution: previous phase must be confirmed
-    if phase_num > 0:
-        prev = next((p for p in detail["phases"] if p["phase_num"] == phase_num - 1), None)
+    prev_phase_num = previous_active_phase(phase_num)
+    if prev_phase_num is not None:
+        prev = next((p for p in detail["phases"] if p["phase_num"] == prev_phase_num), None)
         if not prev or not prev["confirmed"]:
             raise HTTPException(
                 status_code=400,
-                detail=f"Vui lòng xác nhận Phase {phase_num - 1} trước khi chạy Phase {phase_num}.",
+                detail=f"Vui lòng xác nhận Phase {prev_phase_num} trước khi chạy Phase {phase_num}.",
             )
 
     docs_by_type: dict[str, dict[str, Any]] = {}
@@ -455,7 +531,7 @@ def run_single_phase(session_id: str, phase_num: int) -> dict[str, Any]:
     prior_checks = [
         c
         for p in detail["phases"]
-        if p["phase_num"] < phase_num
+        if p["phase_num"] in ACTIVE_PHASE_NUMS and p["phase_num"] < phase_num
         for c in p.get("checks", [])
     ]
     checks, summary = run_phase(
@@ -517,9 +593,11 @@ def update_check(session_id: str, phase_num: int, check_id: str, req: UpdateChec
 @app.post("/api/sessions/{session_id}/phases/{phase_num}/confirm")
 def confirm_phase(session_id: str, phase_num: int) -> dict[str, Any]:
     _get_session_or_404(session_id)
+    if phase_num not in ACTIVE_PHASE_NUMS:
+        raise HTTPException(status_code=400, detail="Phase không còn trong quy trình hiện tại.")
     now = utc_now_iso()
-    next_phase = min(8, phase_num + 1)
-    session_status = "COMPLETED" if phase_num == 8 else "IN_PROGRESS"
+    next_phase = next_active_phase(phase_num)
+    session_status = "COMPLETED" if next_phase is None else "IN_PROGRESS"
     with get_connection() as conn:
         conn.execute(
             "UPDATE phase_results SET confirmed = 1, updated_at = ? WHERE session_id = ? AND phase_num = ?",
@@ -527,7 +605,7 @@ def confirm_phase(session_id: str, phase_num: int) -> dict[str, Any]:
         )
         conn.execute(
             "UPDATE audit_sessions SET current_phase = ?, status = ?, updated_at = ? WHERE id = ?",
-            (next_phase, session_status, now, session_id),
+            (next_phase or phase_num, session_status, now, session_id),
         )
     return _get_session_detail(session_id)
 

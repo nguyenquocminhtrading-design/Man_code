@@ -33,7 +33,7 @@ export function HistoryView({ onOpenSession }: HistoryViewProps) {
     <div className="max-w-5xl mx-auto p-6 space-y-4">
       <div className="bg-white rounded-xl border border-dof-border p-5 shadow-sm">
         <h1 className="text-lg font-bold text-dof-navy">Lịch sử Phiên Audit Chứng Từ</h1>
-        <p className="text-xs text-slate-500 mt-0.5">Tra cứu và mở lại các phiên kiểm tra Phase 0–8 đã lưu trong SQLite.</p>
+        <p className="text-xs text-slate-500 mt-0.5">Tra cứu và mở lại các phiên kiểm tra P1 → P2 → P3 → P4 → P5 → P6 → P7 đã lưu trong SQLite.</p>
       </div>
 
       {loading ? (
@@ -56,7 +56,7 @@ export function HistoryView({ onOpenSession }: HistoryViewProps) {
                   <FileText className="w-4 h-4 text-dof-crimson" />
                   <span className="text-sm font-bold text-dof-navy">{s.title}</span>
                   <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-100 text-slate-700">
-                    Phase {s.current_phase}/8
+                    P{s.current_phase}/7
                   </span>
                 </div>
                 <div className="text-xs text-slate-500 flex items-center gap-3">

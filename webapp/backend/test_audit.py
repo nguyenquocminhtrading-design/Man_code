@@ -1,4 +1,4 @@
-"""Backend integration tests for DOF Export Document Audit (Phases 0-8)."""
+﻿"""Backend integration tests for DOF Export Document Audit."""
 from io import BytesIO
 
 import openpyxl
@@ -6,8 +6,9 @@ from docx import Document
 from PIL import Image
 from fastapi.testclient import TestClient
 
-from audit_engine import _check_fuzzy
+from audit_engine import _check_fuzzy, run_phase
 from parsers import docx_parser, guess_doc_type, ocr, pdf_parser
+from parsers.models import empty_extracted
 from parsers.ocr import OCRUnavailableError
 from main import app
 from standalone_launcher import _app_data_root
@@ -23,6 +24,79 @@ def test_fuzzy_checks_use_fifty_percent_threshold() -> None:
 
     assert check["status"] == "PASS"
     assert check["độ_giống"] == "62.1%"
+
+
+def test_phase_four_uses_shelf_life_instead_of_bbd() -> None:
+    docs_by_type = {
+        "contract_word": {
+            "filename": "Report50001v10.docx",
+            "filenames": ["Report50001v10.docx"],
+            "extracted": {"manufacture_date": "2026-12-12", "quantity_cases": 3276},
+        },
+        "co_lot_list": {
+            "filename": "BBD.xlsx; Shelf life.xlsx",
+            "filenames": ["BBD.xlsx", "Shelf life.xlsx"],
+            "extracted": {
+                "manufacture_date": "2099-01-01",
+                "best_before_date": "2100-01-01",
+                "quantity_cases": 1,
+            },
+            "documents": [
+                {
+                    "filename": "BBD.xlsx",
+                    "extracted": {
+                        "manufacture_date": "2099-01-01",
+                        "best_before_date": "2100-01-01",
+                        "quantity_cases": 1,
+                    },
+                },
+                {
+                    "filename": "Shelf life.xlsx",
+                    "extracted": {"manufacture_date": "2026-12-12", "quantity_cases": 3276},
+                },
+            ],
+        },
+    }
+
+    checks, _ = run_phase(4, docs_by_type, {})
+    checks_by_id = {check["id"]: check for check in checks}
+
+    assert checks_by_id["4.1"]["status"] == "PASS"
+    assert checks_by_id["4.1"]["giá_trị_A"] == "MFG=2026-12-12"
+    assert checks_by_id["4.1"]["giá_trị_B"] == "MFG=2026-12-12"
+    assert checks_by_id["4.1"]["source_file_2"] == "Shelf life.xlsx"
+    assert checks_by_id["4.2"]["status"] == "PASS"
+    assert checks_by_id["4.2"]["source_file_2"] == "Shelf life.xlsx"
+
+
+def test_commercial_invoice_uses_labelled_date_number_container_and_seal() -> None:
+    assert pdf_parser._normalize_invoice_date("Date: 14 DEC 2026") == "2026-12-14"
+    assert pdf_parser._normalize_invoice_date("Date: DEC 14, 2026") == "2026-12-14"
+    assert pdf_parser._normalize_invoice_date("Invoice Date: 14/DEC/2026") == "2026-12-14"
+    assert pdf_parser._normalize_invoice_date("Date: DEC/14/2026") == "2026-12-14"
+    data = empty_extracted()
+    pdf_parser._parse_commercial_invoice(
+        "Invoice No.: EX2612-98/MP3\n"
+        "Date: 14 DEC 2026\n"
+        "Cont No.: EITU9648997\n"
+        "Seal No.: EMCHDP3215",
+        data,
+    )
+    assert data["invoice_no"] == "EX2612-98/MP3"
+    assert data["invoice_date"] == "2026-12-14"
+    assert data["container_no"] == "EITU9648997"
+    assert data["seal_no"] == "EMCHDP3215"
+
+
+def test_report_does_not_parse_placeholder_seal_as_real_seal(tmp_path) -> None:
+    report_path = tmp_path / "Report.docx"
+    report = Document()
+    report.add_paragraph("Seal No.: DESCRIPTION")
+    report.save(report_path)
+
+    data, status, _ = docx_parser.parse_docx_document("contract_word", report_path)
+    assert status in {"OK", "PARSE_FALLBACK", "PARSE_PARTIAL"}
+    assert not data["seal_no"]
 
 
 def test_ocr_retries_at_350_dpi_when_first_pass_is_low_quality(monkeypatch) -> None:
@@ -119,7 +193,7 @@ def test_batch_upload_uses_selected_types_and_returns_parsed_documents() -> None
 
         classification = client.post(
             "/api/classify-files",
-            json={"filenames": ["Report50001v10.docx", "unknown.pdf"]},
+            json={"filenames": ["NSX Report50001v10.docx", "unknown.pdf"]},
         )
         assert classification.status_code == 200
         assert classification.json()[0]["doc_type"] == "doc_report"
@@ -130,14 +204,14 @@ def test_batch_upload_uses_selected_types_and_returns_parsed_documents() -> None
             files=[
                 ("doc_types", (None, "doc_report")),
                 ("doc_types", (None, "co_lot_list")),
-                ("files", ("Report50001v10.docx", docx_buffer.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")),
+                ("files", ("NSX Report50001v10.docx", docx_buffer.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")),
                 ("files", ("Shelf life.xlsx", workbook_buffer.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")),
             ],
         )
         assert uploaded.status_code == 200, uploaded.text
         documents = {doc["filename"]: doc for doc in uploaded.json()["documents"]}
-        assert documents["Report50001v10.docx"]["doc_type"] == "doc_report"
-        assert documents["Report50001v10.docx"]["extracted"]["manufacture_date"] == "2026-05-01"
+        assert documents["NSX Report50001v10.docx"]["doc_type"] == "doc_report"
+        assert documents["NSX Report50001v10.docx"]["extracted"]["manufacture_date"] == "2026-05-01"
         assert documents["Shelf life.xlsx"]["doc_type"] == "co_lot_list"
         assert documents["Shelf life.xlsx"]["extracted"]["lot_numbers"] == ["LOT-123"]
 
@@ -175,22 +249,33 @@ def test_original_preview_and_workbook_routes_are_session_scoped() -> None:
         assert unsupported_preview.status_code == 415
 
 
-def test_full_phase_0_to_8_on_sample_docs() -> None:
+def test_full_active_phase_flow_on_sample_docs() -> None:
     with TestClient(app) as client:
         res = client.post("/api/sessions/load-sample")
         assert res.status_code == 200, res.text
         data = res.json()
         sid = data["session"]["id"]
         assert len(data["documents"]) == 9
+        assert [phase["num"] for phase in data["phase_definitions"]] == [1, 2, 3, 4, 5, 6, 7]
+        assert [phase["phase_num"] for phase in data["phases"]] == [1, 2, 3, 4, 5, 6, 7]
 
         docs = {doc["filename"]: doc for doc in data["documents"]}
         excel = next(doc for name, doc in docs.items() if name.endswith(".xls"))
         assert excel["extracted"]["total_amount"] == 253562.40000000002
+        assert excel["extracted"]["invoice_date"] == "2026-12-14"
         assert docs["CO EX2612-98 MP3 RCEP.pdf"]["extracted"]["gross_weight_kg"] == 24732.96
         phyto = docs["EX2612-98 PHYTO SAM.pdf"]["extracted"]
         assert phyto["net_weight_kg"] == 21621.6
         assert phyto["gross_weight_kg"] == 24732.96
         assert docs["CO EX2612-98 MP3 RCEP.pdf"]["extracted"]["lot_numbers"] == []
+        assert docs["Docs IPO26102600008.pdf"]["extracted"]["invoice_date"] == "2026-12-14"
+        assert docs["Docs IPO26102600008.pdf"]["extracted"]["manufacture_date"] == "2026-12-12"
+        assert docs["Docs IPO26102600008.pdf"]["extracted"]["best_before_date"] == "2027-12-11"
+        assert docs["Docs IPO26102600008.pdf"]["extracted"]["lot_numbers"] == ["63460903"]
+        assert docs["Docs IPO26102600008.pdf"]["extracted"]["net_weight_kg"] == 21621.6
+        assert docs["Docs IPO26102600008.pdf"]["extracted"]["gross_weight_kg"] == 24732.96
+        assert docs["Docs IPO26102600008.pdf"]["extracted"]["container_no"] == "EITU9648997"
+        assert docs["Docs IPO26102600008.pdf"]["extracted"]["seal_no"] == "EMCHDP3215"
         bol = docs["VNDANONFO0_CNSAMSCLUB_SGN5649983_C.pdf"]["extracted"]
         assert bol["quantity_cases"] == 3276
         assert bol["gross_weight_kg"] == 24732.96
@@ -206,48 +291,82 @@ def test_full_phase_0_to_8_on_sample_docs() -> None:
         assert shelf_life["manufacture_date"] == "2026-12-12"
         assert shelf_life["quantity_cases"] == 3276
         report = docs["Report50001v10.docx"]
+        assert report["doc_type"] == "contract_word"
         assert report["parse_status"] == "OK"
+        assert report["extracted"]["contract_no"] == "IPO26102600008"
+        assert report["extracted"]["total_amount"] == 253562.4
+        assert report["extracted"]["invoice_no"] == "EX2612-98/MP3"
+        assert report["extracted"]["invoice_date"] == "2026-12-14"
+        assert report["extracted"]["container_no"] == "EITU9648997"
+        assert report["extracted"]["seal_no"] == "EMCHDP3215"
         assert report["extracted"]["manufacture_date"] == "2026-12-12"
         assert report["extracted"]["best_before_date"] == "2027-12-11"
 
-        # Sequential enforcement: cannot run phase 1 before confirming phase 0
-        bad = client.post(f"/api/sessions/{sid}/phases/1/run")
+        bad = client.post(f"/api/sessions/{sid}/phases/2/run")
         assert bad.status_code == 400
+        assert client.post(f"/api/sessions/{sid}/phases/4/run").status_code == 400
 
-        for p in range(9):
+        for p in [1, 2, 3, 4, 5, 6, 7]:
             r_run = client.post(f"/api/sessions/{sid}/phases/{p}/run")
             assert r_run.status_code == 200, f"Phase {p} run failed: {r_run.text}"
             phase_obj = next(x for x in r_run.json()["phases"] if x["phase_num"] == p)
-            assert len(phase_obj["checks"]) >= 2
+            assert len(phase_obj["checks"]) >= 1
             for chk in phase_obj["checks"]:
                 assert {"id", "status", "giá_trị_A", "giá_trị_B", "độ_giống", "bằng_chứng", "hành_động"} <= chk.keys()
                 assert "source_file_1" in chk
                 assert "source_file_2" in chk
-            if p == 0:
+            if p == 1:
                 assert phase_obj["checks"][0]["status"] == "PASS"
                 assert "Thiếu: contract_word" not in phase_obj["checks"][0]["giá_trị_B"]
-                assert phase_obj["checks"][2]["status"] == "THIẾU"
+                assert phase_obj["checks"][2]["status"] == "PASS"
             if p == 2:
                 amount_check = next(chk for chk in phase_obj["checks"] if chk["id"] == "2.4")
                 assert "253562.4" in amount_check["giá_trị_A"]
+                assert "N.W." in amount_check["giá_trị_A"]
+                date_check = next(chk for chk in phase_obj["checks"] if chk["id"] == "2.5")
+                assert date_check["status"] == "PASS"
+                assert date_check["source_file_1"] == "Docs IPO26102600008.pdf"
+                assert date_check["source_file_2"].endswith(".xls")
+            if p == 3:
+                route_checks = [chk for chk in phase_obj["checks"] if chk["id"] != "3.4"]
+                assert all(chk["source_file_1"] == "Report50001v10.docx" for chk in route_checks)
+                ipo_check = next(chk for chk in phase_obj["checks"] if chk["id"] == "3.4")
+                assert ipo_check["status"] == "PASS"
+                assert ipo_check["giá_trị_A"] == "IPO26102600008"
+                assert ipo_check["giá_trị_B"] == "IPO26102600008"
+                assert ipo_check["source_file_1"].endswith(".xls")
+                assert ipo_check["source_file_2"] == "IPO26102600008-Dan On Foods Corporation - My Phuoc 3 Branch.pdf"
             if p == 4:
                 checks = {chk["id"]: chk for chk in phase_obj["checks"]}
-                assert checks["4.1"]["status"] == "THIẾU"
-                assert checks["4.3"]["status"] == "PASS"
+                assert checks["4.1"]["status"] == "PASS"
+                assert checks["4.1"]["source_file_1"] == "Report50001v10.docx"
+                assert checks["4.1"]["source_file_2"] == "Shelf life.xlsx"
+                assert "2026-12-12" in checks["4.1"]["giá_trị_A"]
+                assert "2027-12-11" not in str(checks["4.1"])
+                assert "BBD" not in str(checks["4.1"])
+                assert checks["4.2"]["status"] == "PASS"
+                assert checks["4.2"]["source_file_2"] == "Shelf life.xlsx"
+                assert "Qty=3276" in checks["4.2"]["giá_trị_A"]
+            if p == 5:
+                checks = {chk["id"]: chk for chk in phase_obj["checks"]}
+                assert list(checks) == ["5.1", "5.2"]
+                assert checks["5.1"]["source_file_1"] == "IPO26102600008-Dan On Foods Corporation - My Phuoc 3 Branch.pdf"
+                assert checks["5.1"]["source_file_2"] == "EX2612-98 PHYTO SAM.pdf"
+                assert checks["5.1"]["giá_trị_A"] == "Member Mark's Roasted Mix nut 1.1kg"
+                assert checks["5.1"]["status"] == "FAIL"
+                assert checks["5.2"]["source_file_1"].endswith(".xls")
+                assert checks["5.2"]["source_file_2"] == "EX2612-98 PHYTO SAM.pdf"
+                assert checks["5.2"]["status"] == "PASS"
             if p == 6:
                 checks = {chk["id"]: chk for chk in phase_obj["checks"]}
-                assert checks["6.3"]["status"] == "PASS"
-                assert "2026-12-12" in checks["6.3"]["giá_trị_A"]
-                assert "2027-12-11" in checks["6.3"]["giá_trị_A"]
-                assert checks["6.4"]["status"] == "PASS"
-                assert "63460903" in checks["6.4"]["giá_trị_A"]
-                assert checks["6.4"]["source_file_1"] == "BBD.xlsx"
-                assert checks["6.4"]["source_file_2"] == "Shelf life.xlsx"
-            if p == 8:
+                assert list(checks) == ["6.1"]
+                assert checks["6.1"]["source_file_1"] == "CO EX2612-98 MP3 RCEP.pdf"
+                assert checks["6.1"]["source_file_2"] == "VNDANONFO0_CNSAMSCLUB_SGN5649983_C.pdf"
+            if p == 7:
                 checks = {chk["id"]: chk for chk in phase_obj["checks"]}
-                assert checks["8.1"]["status"] == "THIẾU"
-                assert checks["8.2"]["status"] == "THIẾU"
-                assert checks["8.3"]["status"] == "THIẾU"
+                assert list(checks) == ["7.1"]
+                assert checks["7.1"]["source_file_1"] == "CO EX2612-98 MP3 RCEP.pdf"
+                assert checks["7.1"]["source_file_2"].endswith(".xls")
 
             r_conf = client.post(f"/api/sessions/{sid}/phases/{p}/confirm")
             assert r_conf.status_code == 200
@@ -255,7 +374,7 @@ def test_full_phase_0_to_8_on_sample_docs() -> None:
         rep = client.get(f"/api/sessions/{sid}/report")
         assert rep.status_code == 200
         rep_json = rep.json()
-        assert rep_json["total_checks"] > 20
+        assert rep_json["total_checks"] >= 15
         assert "rpa_suggestions" in rep_json
 
         xlsx = client.get(f"/api/sessions/{sid}/export-excel")

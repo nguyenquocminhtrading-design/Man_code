@@ -74,6 +74,188 @@ def _parse_date_columns(text_nodes: list[str], data: dict[str, Any]) -> None:
         return
 
 
+def _to_float(value: str) -> float | None:
+    cleaned = value.replace(",", "").strip()
+    m = re.search(r"-?\d+(?:\.\d+)?", cleaned)
+    return float(m.group(0)) if m else None
+
+
+def _parse_contract_fields(text: str, data: dict[str, Any]) -> None:
+    """Extract Contract / IPO fields from Word contract documents (e.g. Report50001v10.docx)."""
+    if not data["contract_no"]:
+        m_c = re.search(r"CONTRACT\s*No\.?\s*[:\-]?\s*([A-Z0-9\-/]+)", text, re.I)
+        if m_c:
+            data["contract_no"] = m_c.group(1).strip()
+            if not data["po_no"] and data["contract_no"].upper().startswith("IPO"):
+                data["po_no"] = data["contract_no"]
+    if not data["po_no"]:
+        m_ipo = re.search(r"\b(IPO\d{8,})\b", text, re.I)
+        if m_ipo:
+            data["po_no"] = m_ipo.group(1).strip()
+    if not data["contract_date"]:
+        m_dt = re.search(r"Date\s*[:\-]?\s*\n?\s*(\d{1,2}[/-][A-Za-z]{3,9}[/-]\d{2,4}|\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4})", text, re.I)
+        if m_dt:
+            data["contract_date"] = m_dt.group(1).strip()
+    if not data["shipper"]:
+        m_sh = re.search(r"SHIPPER\s*[:\-]?\s*([^\n]+)", text, re.I)
+        if m_sh:
+            data["shipper"] = m_sh.group(1).strip()
+            data["seller_name"] = data["seller_name"] or data["shipper"]
+    if not data["seller_phone"]:
+        m_tel = re.search(r"Tel\s*[:\-]?\s*([0-9+\-\s()]{6,})", text, re.I)
+        if m_tel:
+            data["seller_phone"] = m_tel.group(1).strip()
+    if not data["seller_fax"]:
+        m_fax = re.search(r"FAX\s*[:\-]?\s*([0-9+\-\s()]{6,})", text, re.I)
+        if m_fax:
+            data["seller_fax"] = m_fax.group(1).strip()
+    if not data["consignee"]:
+        m_con = re.search(r"Co+nsignee\s*[:\-]?\s*\n?\s*([^\n]+)", text, re.I)
+        if m_con:
+            data["consignee"] = m_con.group(1).strip()
+            data["buyer_name"] = data["buyer_name"] or data["consignee"]
+    if not data["port_of_loading"]:
+        m_fob = re.search(r"Terms\s+of\s+delivery\s*[:\-]?\s*(?:FOB|CIF|CFR)?\s*([^\n]+)", text, re.I)
+        if m_fob:
+            data["port_of_loading"] = m_fob.group(1).strip()
+    if not data["destination"]:
+        m_route = re.search(
+            r"Loading\s*Port\s*&\s*Destination\s*[:\-]?\s*([^/\n]+)\s*/\s*([^\n]+)",
+            text,
+            re.I,
+        )
+        if m_route:
+            data["port_of_loading"] = data["port_of_loading"] or m_route.group(1).strip()
+            data["destination"] = m_route.group(2).strip()
+            data["port_of_discharge"] = data["port_of_discharge"] or data["destination"]
+    if not data["gross_weight_kg"]:
+        m_gw = re.search(r"(?:G\.?\s*W\.?|Gross\s*Weight)\s*[:\-]?\s*([\d,]+(?:\.\d+)?)", text, re.I)
+        if m_gw:
+            data["gross_weight_kg"] = _to_float(m_gw.group(1))
+    if not data["container_no"]:
+        m_container = re.search(r"(?:Cont(?:ainer)?\s*No\.?|Cont\s*No)\s*[:\-]?\s*([A-Z]{4}\d{7})", text, re.I)
+        if m_container:
+            data["container_no"] = m_container.group(1).upper()
+    if not data["seal_no"]:
+        m_seal = re.search(r"Seal\s*No\.?\s*[:\-]?\s*([A-Z0-9\-]+)", text, re.I)
+        if m_seal:
+            seal_candidate = m_seal.group(1).upper()
+            placeholder_values = {"DESCRIPTION", "N/A", "NA", "NONE", "N/M", "TBD"}
+            if (
+                seal_candidate not in placeholder_values
+                and any(character.isdigit() for character in seal_candidate)
+                and not seal_candidate.startswith("DESC")
+            ):
+                data["seal_no"] = seal_candidate
+
+    # Commodity & numeric table: Member's Mark ... | 21,621.60 | 3,276.00 | 77.40 | 253,562.40
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    for idx, ln in enumerate(lines):
+        if ("MIX NUT" in ln.upper() or "MEMBER" in ln.upper()) and not data["commodity_name"]:
+            data["commodity_name"] = ln
+            # Look at the next 6 lines for N.W., Quantity, Case Price, Total Amount
+            nums: list[float] = []
+            for nxt in lines[idx + 1 : idx + 7]:
+                if re.fullmatch(r"[\d,]+(?:\.\d+)?", nxt):
+                    val = _to_float(nxt)
+                    if val is not None:
+                        nums.append(val)
+            if len(nums) >= 4:
+                data["net_weight_kg"] = data["net_weight_kg"] or nums[0]
+                data["quantity_cases"] = data["quantity_cases"] or nums[1]
+                data["unit_price"] = data["unit_price"] or nums[2]
+                data["total_amount"] = data["total_amount"] or nums[3]
+            break
+
+
+def _parse_commercial_invoice_section(text: str, data: dict[str, Any]) -> None:
+    commercial_index = re.search(r"COMMERCIAL\s+INVOICE", text, re.I)
+    if not commercial_index:
+        return
+    commercial_text = text[commercial_index.start():]
+
+    if not data["invoice_no"]:
+        match = re.search(
+            r"(?:INVOICE\s*(?:No\.?|Number|#)|Invoice\s*No\.?)\s*[:\-]?\s*(EX\d{4}-\d+(?:/MP\d+)?)",
+            commercial_text,
+            re.I,
+        )
+        if match:
+            data["invoice_no"] = match.group(1).upper()
+
+    if not data["invoice_date"]:
+        match = re.search(
+            r"DATE\s*[:\-]?\s*([A-Za-z]{3}\s+\d{1,2}[,/]\s*\d{4}|"
+            r"\d{1,2}[/-][A-Za-z]{3}[/-]\d{4}|"
+            r"\d{1,2}\s+[A-Za-z]{3}\s+\d{4})",
+            commercial_text,
+            re.I,
+        )
+        if match:
+            raw_date = match.group(1).strip()
+            months = {
+                "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
+                "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
+            }
+            month_first = re.search(r"([A-Za-z]{3})\s+(\d{1,2})[,/]\s*(\d{4})", raw_date, re.I)
+            day_first = re.search(r"(\d{1,2})\s+([A-Za-z]{3})\s+(\d{4})", raw_date, re.I)
+            slash_date = re.search(r"(\d{1,2})[/-]([A-Za-z]{3})[/-](\d{4})", raw_date, re.I)
+            if month_first:
+                month = months.get(month_first.group(1).upper())
+                if month:
+                    data["invoice_date"] = f"{month_first.group(3)}-{month:02d}-{int(month_first.group(2)):02d}"
+            elif day_first:
+                month = months.get(day_first.group(2).upper())
+                if month:
+                    data["invoice_date"] = f"{day_first.group(3)}-{month:02d}-{int(day_first.group(1)):02d}"
+            elif slash_date:
+                month = months.get(slash_date.group(2).upper())
+                if month:
+                    data["invoice_date"] = f"{slash_date.group(3)}-{month:02d}-{int(slash_date.group(1)):02d}"
+
+    if not data["container_no"]:
+        match = re.search(
+            r"(?:CONTAINER|CONT(?:AINER)?)(?:\s*(?:No\.?|Number|#))?\s*[:\-]?\s*([A-Z]{4}\d{7})",
+            commercial_text,
+            re.I,
+        )
+        if match:
+            data["container_no"] = match.group(1).upper()
+
+    if not data["seal_no"]:
+        match = re.search(
+            r"SEAL(?:\s*(?:No\.?|Number|#))?\s*[:\-]?\s*([A-Z0-9][A-Z0-9\-]{4,19})",
+            commercial_text,
+            re.I,
+        )
+        if match:
+            seal_candidate = match.group(1).upper()
+            if seal_candidate not in {"DESCRIPTION", "N/A", "NA", "NONE", "N/M", "TBD"}:
+                data["seal_no"] = seal_candidate
+
+
+def _parse_packing_and_container_fields(text: str, data: dict[str, Any]) -> None:
+    if not data["container_no"] or not data["seal_no"]:
+        pair_match = re.search(
+            r"\b([A-Z]{4}\d{7})\s*/\s*([A-Z0-9][A-Z0-9\-]{4,19})\b",
+            text,
+            re.I,
+        )
+        if pair_match:
+            data["container_no"] = pair_match.group(1).upper()
+            data["seal_no"] = pair_match.group(2).upper()
+
+    if not data["container_no"]:
+        container_match = re.search(
+            r"(?:Con['’]?t(?:ainer)?|Container)\s*No\.?\s*/?\s*Seal\s*No\.?"
+            r".*?\b([A-Z]{4}\d{7})\b",
+            text,
+            re.I | re.S,
+        )
+        if container_match:
+            data["container_no"] = container_match.group(1).upper()
+
+
 def parse_docx_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str, str]:
     data = empty_extracted()
     try:
@@ -94,8 +276,14 @@ def parse_docx_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str,
 
     text_nodes = [value.strip() for value in document.element.xpath(".//w:t/text()") if value.strip()]
     full_text = "\n".join(text_nodes or lines)
+    _parse_contract_fields(full_text, data)
+    _parse_commercial_invoice_section(full_text, data)
+    _parse_packing_and_container_fields(full_text, data)
     _parse_labeled_dates(full_text, data)
     _parse_date_columns(text_nodes, data)
+
+    if doc_type == "contract_word" and (data["contract_no"] or data["total_amount"]):
+        return data, "OK", full_text[:2000]
 
     missing_fields = [
         key
@@ -124,6 +312,8 @@ def parse_docx_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str,
             if confidence < 40.0 or len("".join(image_text.split())) < 20:
                 ocr_warnings.append(f"OCR ảnh nhúng {index} có kết quả thấp; cần đối chiếu bản gốc.")
 
+        _parse_contract_fields(full_text, data)
+        _parse_commercial_invoice_section(full_text, data)
         _parse_labeled_dates(full_text, data)
 
     data["parse_warnings"].extend(ocr_warnings)
@@ -132,6 +322,9 @@ def parse_docx_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str,
             "File Word không có text trích xuất được (có thể chứa ảnh nhúng). Dùng nguồn dự phòng / nhập tay."
         )
         return data, "PARSE_FALLBACK", ""
+
+    if doc_type == "contract_word" and (data["contract_no"] or data["total_amount"]):
+        return data, "OK", full_text[:2000]
 
     missing_fields = [
         label

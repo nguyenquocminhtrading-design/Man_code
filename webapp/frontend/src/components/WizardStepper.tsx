@@ -8,7 +8,7 @@ interface WizardStepperProps {
 
 const STEPS = [
   { num: 1 as const, title: 'Bước 1: Nạp & Phân loại Chứng từ', desc: '9 loại chứng từ & Source of Truth' },
-  { num: 2 as const, title: 'Bước 2: Audit Từng Phase (0 → 8)', desc: 'Đối chiếu từng bước & xác nhận' },
+  { num: 2 as const, title: 'Bước 2: Audit Từng P (P1 → P2 → P3 → P4 → P5 → P6 → P7)', desc: 'Đối chiếu từng bước & xác nhận' },
   { num: 3 as const, title: 'Bước 3: Báo cáo Tổng hợp & RPA', desc: 'Tỉ lệ Pass, Rủi ro FAIL & Xuất Excel' },
 ];
 

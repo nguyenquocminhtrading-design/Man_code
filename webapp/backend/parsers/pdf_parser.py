@@ -19,6 +19,123 @@ def _to_float(val: str) -> float | None:
     return float(m.group(0)) if m else None
 
 
+def _normalize_invoice_date(text: str) -> str:
+    months = {
+        "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
+        "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
+    }
+    separators = r"[\/\s-]+"
+    patterns = (
+        rf"([A-Za-z]{{3}}){separators}(\d{{1,2}}),?{separators}(\d{{4}})",
+        rf"(\d{{1,2}}){separators}([A-Za-z]{{3}}){separators}(\d{{4}})",
+    )
+    labelled = re.search(r"(?:Invoice\s*)?Date\s*[:\-]?\s*(.{1,30})", text, re.I)
+    candidates = [labelled.group(1) if labelled else text, text]
+    for candidate in candidates:
+        for pattern_index, pattern in enumerate(patterns):
+            match = re.search(pattern, candidate, re.I)
+            if not match:
+                continue
+            if pattern_index == 0:
+                month = months.get(match.group(1).upper())
+                day = int(match.group(2))
+            else:
+                day = int(match.group(1))
+                month = months.get(match.group(2).upper())
+            year = int(match.group(3))
+            if month:
+                return f"{year}-{month:02d}-{day:02d}"
+    return ""
+
+
+def _parse_commercial_invoice(text: str, data: dict[str, Any]) -> None:
+    if not data["invoice_no"]:
+        m_invoice = re.search(
+            r"(?:Commercial\s+)?Invoice\s*(?:No\.?|Number|#)\s*[:#-]?\s*([A-Z0-9][A-Z0-9./_-]*)",
+            text, re.I,
+        )
+        if m_invoice:
+            data["invoice_no"] = m_invoice.group(1).upper()
+    if not data["invoice_no"]:
+        m_invoice = re.search(r"\b(?:Invoice\s*)?No\.?\s*[:#-]?\s*([A-Z0-9][A-Z0-9./_-]*)", text, re.I)
+        if m_invoice:
+            data["invoice_no"] = m_invoice.group(1).upper()
+    if not data["invoice_no"]:
+        m_invoice = re.search(
+            r"\b(EX\d{4}-\d+(?:/MP\d+)?)\b",
+            text,
+            re.I,
+        )
+        if m_invoice:
+            data["invoice_no"] = m_invoice.group(1).upper()
+    if not data["invoice_date"]:
+        data["invoice_date"] = _normalize_invoice_date(text)
+
+    m_container = re.search(
+        r"(?:Container|Cont(?:ainer)?)(?:\s*(?:No\.?|Number|#)\s*[:#-]?\s*|\s*[:#-]\s*)([A-Z]{4}\d{7})",
+        text,
+        re.I,
+    )
+    if m_container:
+        data["container_no"] = m_container.group(1).upper()
+    if not data["container_no"]:
+        m_container = re.search(r"\b([A-Z]{4}\d{7})\b", text, re.I)
+        if m_container:
+            data["container_no"] = m_container.group(1).upper()
+
+    m_pair = re.search(
+        r"\b([A-Z]{4}\d{7})\s*[/-]\s*([A-Z0-9][A-Z0-9\-]{4,19})\b",
+        text,
+        re.I,
+    )
+    if m_pair:
+        data["container_no"] = m_pair.group(1).upper()
+        data["seal_no"] = m_pair.group(2).upper()
+
+    m_seal = re.search(
+        r"Seal(?:\s*(?:No\.?|Number|#))?\s*[:#-]\s*([A-Z0-9][A-Z0-9\-]{4,19})",
+        text,
+        re.I,
+    )
+    if m_seal:
+        data["seal_no"] = m_seal.group(1).upper()
+    elif data["container_no"] and not data["seal_no"]:
+        m_seal = re.search(
+            rf"{re.escape(data['container_no'])}\s*[/-]\s*([A-Z0-9]{{5,20}})",
+            text,
+            re.I,
+        )
+        if m_seal:
+            data["seal_no"] = m_seal.group(1).upper()
+
+    m_weights = re.search(
+        r"([0-9,]+\.\d{2})\s*\|\s*([0-9,]+\.\d{2})",
+        text,
+    )
+    if m_weights:
+        data["net_weight_kg"] = _to_float(m_weights.group(1))
+        data["gross_weight_kg"] = _to_float(m_weights.group(2))
+
+    m_quantity = re.search(r"([0-9,]+\.\d{2})\s+[0-9,]+\.\d{2}\s*\|\s*[0-9,]+\.\d{2}", text)
+    if m_quantity:
+        data["quantity_cases"] = _to_float(m_quantity.group(1))
+
+    m_mfg = re.search(r"(20\d{2})\)?\s+(\d{1,2})\s+(\d{1,2})", text)
+    if m_mfg:
+        data["manufacture_date"] = (
+            f"{m_mfg.group(1)}-{int(m_mfg.group(2)):02d}-{int(m_mfg.group(3)):02d}"
+        )
+    m_bbd = re.search(r"(20\d{2})\)?\s*\|\s*(\d{1,2})\s+(\d{1,2})", text)
+    if m_bbd:
+        data["best_before_date"] = (
+            f"{m_bbd.group(1)}-{int(m_bbd.group(2)):02d}-{int(m_bbd.group(3)):02d}"
+        )
+
+    lot_matches = re.findall(r"\b\d{8}\b", text)
+    if lot_matches:
+        data["lot_numbers"] = list(dict.fromkeys(lot_matches))
+
+
 def _extract_pdf_text(path: Path) -> tuple[str, list[str]]:
     pages: list[str] = []
     warnings: list[str] = []
@@ -128,6 +245,9 @@ def _parse_co(text: str, data: dict[str, Any]) -> None:
     if m_po:
         data["contract_no"] = m_po.group(1).strip()
         data["po_no"] = m_po.group(1).strip()
+
+    if not data["invoice_date"]:
+        data["invoice_date"] = _normalize_invoice_date(text)
 
     # Section 4.0 Means of transport and routes
     m_dep = re.search(r"Departure\s*date[:\s]*([0-9A-Za-z\s,./-]+?)(?:\n|Port|Vessel|$)", text, re.I)
@@ -293,6 +413,8 @@ def _parse_document_text(
     else:
         _parse_po(text, data)
         _parse_co(text, data)
+        if doc_type == "commercial_invoice":
+            _parse_commercial_invoice(text, data)
 
     required_fields = {
         "po_customer": ("po_no", "po_date", "seller_name", "buyer_name"),

@@ -1,4 +1,4 @@
-"""SQLite persistence layer for Export Document Audit sessions and Phase 0-8 results."""
+"""SQLite persistence layer for export-document audit sessions and phase results."""
 from __future__ import annotations
 
 import json

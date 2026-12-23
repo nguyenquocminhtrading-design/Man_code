@@ -8,10 +8,15 @@ import {
   ExternalLink,
   Loader2,
   Lock,
+  Maximize2,
+  Move,
   Play,
+  RotateCcw,
   Save,
   Table2,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import { renderAsync } from 'docx-preview';
 import { Document as PdfDocument, Page, pdfjs } from 'react-pdf';
@@ -46,6 +51,68 @@ function formatPreviewValue(value: unknown): string {
   return String(value);
 }
 
+type HighlightMode = 'none' | 'neutral' | 'selected' | 'counterpart';
+
+function isValueRelevantToCheck(value: unknown, checkValue?: string): boolean {
+  if (!checkValue) return false;
+  const normalizedValue = formatPreviewValue(value).trim().toUpperCase();
+  const normalizedCheck = checkValue.trim().toUpperCase();
+  if (normalizedValue.length < 2 || normalizedCheck.length < 2) return false;
+  return normalizedCheck.includes(normalizedValue);
+}
+
+function highlightTerms(text?: string): string[] {
+  if (!text) return [];
+  const terms = new Set<string>();
+  for (const match of text.matchAll(/(?:CNTR|SEAL|Qty|N\.?\s*W\.?|G\.?\s*W\.?|MFG|BBD|Dep|POD|Vessel)\s*[=:]\s*([^|,;]+)/gi)) {
+    const value = match[1]?.trim();
+    if (value && value.length >= 2) terms.add(value);
+  }
+  for (const part of text.split(/[|,;]/)) {
+    const value = part.replace(/^[^=:]*[=:]\s*/, '').trim();
+    if (value && value.length >= 2) terms.add(value);
+  }
+  const whole = text.trim();
+  if (whole.length >= 2 && whole.length <= 80) terms.add(whole);
+  return [...terms].filter((term) => term.toUpperCase() !== 'THIẾU').sort((a, b) => b.length - a.length);
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;');
+}
+
+function containsHighlightTerm(value: string, text?: string): boolean {
+  const normalizedValue = value.toUpperCase();
+  return highlightTerms(text).some((term) => normalizedValue.includes(term.toUpperCase()));
+}
+
+function highlightTextNodes(container: HTMLElement, text?: string): void {
+  const terms = highlightTerms(text);
+  if (!terms.length) return;
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  const nodes: Text[] = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode as Text);
+  for (const node of nodes) {
+    const nodeText = node.textContent ?? '';
+    const match = terms
+      .map((term) => ({ term, index: nodeText.toLowerCase().indexOf(term.toLowerCase()) }))
+      .filter((item) => item.index >= 0)
+      .sort((a, b) => a.index - b.index)[0];
+    if (!match) continue;
+    const before = nodeText.slice(0, match.index);
+    const highlighted = nodeText.slice(match.index, match.index + match.term.length);
+    const after = nodeText.slice(match.index + match.term.length);
+    const fragment = document.createDocumentFragment();
+    if (before) fragment.append(document.createTextNode(before));
+    const mark = document.createElement('mark');
+    mark.className = 'rounded bg-yellow-300 px-0.5 font-bold text-slate-950';
+    mark.textContent = highlighted;
+    fragment.append(mark);
+    if (after) fragment.append(document.createTextNode(after));
+    node.parentNode?.replaceChild(fragment, node);
+  }
+}
+
 interface WorkbookSheetPreview {
   name: string;
   rows: unknown[][];
@@ -69,7 +136,7 @@ function columnName(index: number): string {
   return result;
 }
 
-function SpreadsheetPreview({ workbook }: { workbook: WorkbookPreview }) {
+function SpreadsheetPreview({ workbook, highlightText }: { workbook: WorkbookPreview; highlightText?: string }) {
   const [selectedSheet, setSelectedSheet] = useState(workbook.sheets[0]?.name ?? '');
   const sheet = workbook.sheets.find((item) => item.name === selectedSheet) ?? workbook.sheets[0];
   if (!sheet) return <p className="p-3 text-xs text-amber-800">Không có worksheet để xem.</p>;
@@ -107,7 +174,14 @@ function SpreadsheetPreview({ workbook }: { workbook: WorkbookPreview }) {
                   {rowIndex + 1}
                 </th>
                 {(sheet.rows[0] ?? []).map((_, columnIndex) => (
-                  <td key={columnIndex} className="max-w-64 border border-slate-200 px-2 py-1 align-top">
+                  <td
+                    key={columnIndex}
+                    className={`max-w-64 border border-slate-200 px-2 py-1 align-top ${
+                      containsHighlightTerm(formatPreviewValue(row[columnIndex] ?? ''), highlightText)
+                        ? 'bg-yellow-200 font-bold text-slate-950'
+                        : ''
+                    }`}
+                  >
                     {formatPreviewValue(row[columnIndex] ?? '')}
                   </td>
                 ))}
@@ -126,7 +200,7 @@ function SpreadsheetPreview({ workbook }: { workbook: WorkbookPreview }) {
   );
 }
 
-function DocxPreview({ url }: { url: string }) {
+function DocxPreview({ url, zoom, highlightText }: { url: string; zoom: number; highlightText?: string }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState('');
 
@@ -142,7 +216,11 @@ function DocxPreview({ url }: { url: string }) {
         if (!response.ok) throw new Error(`Không tải được DOCX (HTTP ${response.status}).`);
         return response.blob();
       })
-      .then((blob) => renderAsync(blob, container, undefined, { breakPages: true }))
+      .then((blob) =>
+        renderAsync(blob, container, undefined, { breakPages: true }).then(() => {
+          highlightTextNodes(container, highlightText);
+        })
+      )
       .catch((reason: unknown) => {
         if (!controller.signal.aborted) {
           setError(reason instanceof Error ? reason.message : 'Không thể dựng preview DOCX.');
@@ -153,28 +231,86 @@ function DocxPreview({ url }: { url: string }) {
       controller.abort();
       container.replaceChildren();
     };
-  }, [url]);
+  }, [highlightText, url]);
 
   return error ? (
     <p className="p-3 text-xs text-amber-800">{error}</p>
   ) : (
-    <div ref={containerRef} className="docx-preview max-h-[28rem] overflow-auto rounded bg-slate-100 p-2" />
+    <div
+      style={{
+        transform: `scale(${zoom})`,
+        transformOrigin: 'top left',
+        width: `${Math.round(100 / zoom)}%`,
+      }}
+    >
+      <div ref={containerRef} className="docx-preview p-2" />
+    </div>
   );
 }
 
 interface OriginalDocumentPreviewProps {
   sessionId: string;
   document: SessionDetail['documents'][number];
+  highlightText?: string;
 }
 
-function OriginalDocumentPreview({ sessionId, document }: OriginalDocumentPreviewProps) {
+function OriginalDocumentPreview({ sessionId, document, highlightText }: OriginalDocumentPreviewProps) {
   const [previewUrl, setPreviewUrl] = useState('');
   const [previewError, setPreviewError] = useState('');
   const [previewLoading, setPreviewLoading] = useState(true);
   const [workbook, setWorkbook] = useState<WorkbookPreview | null>(null);
   const [pageNumber, setPageNumber] = useState(1);
   const [pageCount, setPageCount] = useState(0);
+  const [zoom, setZoom] = useState(1);
+  const [isDragging, setIsDragging] = useState(false);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const dragOrigin = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
   const extension = document.filename.split('.').pop()?.toLowerCase() ?? '';
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest('button, select, input, a')) return;
+    const vp = viewportRef.current;
+    if (!vp) return;
+    dragOrigin.current = { x: e.clientX, y: e.clientY, left: vp.scrollLeft, top: vp.scrollTop };
+    setIsDragging(true);
+    vp.setPointerCapture(e.pointerId);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragOrigin.current || !viewportRef.current) return;
+    const dx = e.clientX - dragOrigin.current.x;
+    const dy = e.clientY - dragOrigin.current.y;
+    viewportRef.current.scrollLeft = dragOrigin.current.left - dx;
+    viewportRef.current.scrollTop = dragOrigin.current.top - dy;
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragOrigin.current || !viewportRef.current) return;
+    dragOrigin.current = null;
+    setIsDragging(false);
+    try {
+      viewportRef.current.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleFit = () => {
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+    if (extension === 'png' || extension === 'jpg' || extension === 'jpeg' || extension === 'tif' || extension === 'tiff') {
+      setZoom(1);
+      return;
+    }
+    const content = viewport.querySelector<HTMLElement>('.docx-preview');
+    const contentWidth = extension === 'pdf' ? 620 : content?.scrollWidth;
+    if (!contentWidth) {
+      setZoom(1);
+      return;
+    }
+    const availableWidth = Math.max(1, viewport.clientWidth - 24);
+    setZoom(Math.min(2.5, Math.max(0.5, Number((availableWidth / contentWidth).toFixed(2)))));
+  };
 
   useEffect(() => {
     const controller = new AbortController();
@@ -238,44 +374,151 @@ function OriginalDocumentPreview({ sessionId, document }: OriginalDocumentPrevie
     );
   }
   if (previewError) return <div className="rounded border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">{previewError}</div>;
-  if (workbook) return <SpreadsheetPreview workbook={workbook} />;
+  if (workbook) return <SpreadsheetPreview workbook={workbook} highlightText={highlightText} />;
   if (!previewUrl) return null;
-  if (extension === 'docx') return <DocxPreview url={previewUrl} />;
+
+  const zoomToolbar = (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-t border border-b-0 border-slate-300 bg-slate-50 px-2.5 py-1.5 text-[11px]">
+      <div className="flex items-center gap-1.5 text-slate-600">
+        <Move className="h-3.5 w-3.5 text-dof-navy" />
+        <span>Kéo chuột để di chuyển • Kéo góc dưới để giãn khung</span>
+      </div>
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.15).toFixed(2))))}
+          className="rounded border border-slate-300 bg-white p-1 hover:bg-slate-100"
+          title="Thu nhỏ"
+        >
+          <ZoomOut className="h-3.5 w-3.5" />
+        </button>
+        <span className="min-w-12 text-center font-semibold text-dof-navy">{Math.round(zoom * 100)}%</span>
+        <button
+          type="button"
+          onClick={() => setZoom((z) => Math.min(2.5, Number((z + 0.15).toFixed(2))))}
+          className="rounded border border-slate-300 bg-white p-1 hover:bg-slate-100"
+          title="Phóng to"
+        >
+          <ZoomIn className="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => setZoom(1)}
+          className="ml-1 inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-semibold hover:bg-slate-100"
+          title="Đặt lại 100%"
+        >
+          <RotateCcw className="h-3 w-3" /> 100%
+        </button>
+        <button
+          type="button"
+          onClick={handleFit}
+          className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-semibold hover:bg-slate-100"
+          title="Vừa khung"
+        >
+          <Maximize2 className="h-3 w-3" /> Fit
+        </button>
+      </div>
+    </div>
+  );
+
+  if (extension === 'docx') {
+    return (
+      <div>
+        {zoomToolbar}
+        <div
+          ref={viewportRef}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
+          className={`h-[40rem] min-h-[24rem] resize-y overflow-auto rounded-b border border-slate-300 bg-slate-100 p-2 select-none ${
+            isDragging ? 'cursor-grabbing' : 'cursor-grab'
+          }`}
+        >
+          <DocxPreview url={previewUrl} zoom={zoom} highlightText={highlightText} />
+        </div>
+      </div>
+    );
+  }
   if (extension === 'pdf') {
     return (
-      <div className="max-h-[28rem] overflow-auto rounded border border-slate-200 bg-slate-100 p-2">
-        <div className="mb-2 flex items-center justify-center gap-2">
-          <button
-            type="button"
-            disabled={pageNumber <= 1}
-            onClick={() => setPageNumber((current) => current - 1)}
-            className="rounded border border-slate-300 bg-white px-2 py-1 text-[10px] disabled:opacity-40"
-          >
-            Trang trước
-          </button>
-          <span className="text-[10px] text-slate-600">{pageNumber} / {pageCount || '…'}</span>
-          <button
-            type="button"
-            disabled={pageNumber >= pageCount}
-            onClick={() => setPageNumber((current) => current + 1)}
-            className="rounded border border-slate-300 bg-white px-2 py-1 text-[10px] disabled:opacity-40"
-          >
-            Trang sau
-          </button>
-        </div>
-        <PdfDocument
-          file={previewUrl}
-          onLoadSuccess={({ numPages }) => setPageCount(numPages)}
-          onLoadError={(error) => setPreviewError(`Không đọc được PDF: ${error.message}`)}
-          loading={<div className="p-6 text-center text-xs text-slate-500">Đang giải mã PDF…</div>}
+      <div>
+        {zoomToolbar}
+        <div
+          ref={viewportRef}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
+          className={`h-[40rem] min-h-[24rem] resize-y overflow-auto rounded-b border border-slate-300 bg-slate-100 p-2 select-none ${
+            isDragging ? 'cursor-grabbing' : 'cursor-grab'
+          }`}
         >
-          <Page pageNumber={pageNumber} width={480} />
-        </PdfDocument>
+          <div className="mb-2 flex items-center justify-center gap-2">
+            <button
+              type="button"
+              disabled={pageNumber <= 1}
+              onClick={() => setPageNumber((current) => current - 1)}
+              className="rounded border border-slate-300 bg-white px-2 py-1 text-[10px] disabled:opacity-40"
+            >
+              Trang trước
+            </button>
+            <span className="text-[10px] text-slate-600">{pageNumber} / {pageCount || '…'}</span>
+            <button
+              type="button"
+              disabled={pageNumber >= pageCount}
+              onClick={() => setPageNumber((current) => current + 1)}
+              className="rounded border border-slate-300 bg-white px-2 py-1 text-[10px] disabled:opacity-40"
+            >
+              Trang sau
+            </button>
+          </div>
+          <PdfDocument
+            file={previewUrl}
+            onLoadSuccess={({ numPages }) => setPageCount(numPages)}
+            onLoadError={(error) => setPreviewError(`Không đọc được PDF: ${error.message}`)}
+            loading={<div className="p-6 text-center text-xs text-slate-500">Đang giải mã PDF…</div>}
+          >
+            <Page
+              pageNumber={pageNumber}
+              width={Math.round(620 * zoom)}
+              customTextRenderer={({ str }) => {
+                const matched = highlightTerms(highlightText).some((term) =>
+                  str.toLowerCase().includes(term.toLowerCase())
+                );
+                return matched
+                  ? `<mark class="rounded bg-yellow-300 px-0.5 font-bold text-slate-950">${escapeHtml(str)}</mark>`
+                  : escapeHtml(str);
+              }}
+            />
+          </PdfDocument>
+        </div>
       </div>
     );
   }
   if (extension === 'tif' || extension === 'tiff' || extension === 'png' || extension === 'jpg' || extension === 'jpeg') {
-    return <img src={previewUrl} alt={`Preview ${document.filename}`} className="max-h-[28rem] w-full rounded border border-slate-200 object-contain" />;
+    return (
+      <div>
+        {zoomToolbar}
+        <div
+          ref={viewportRef}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
+          className={`h-[40rem] min-h-[24rem] resize-y overflow-auto rounded-b border border-slate-300 bg-slate-100 p-2 select-none ${
+            isDragging ? 'cursor-grabbing' : 'cursor-grab'
+          }`}
+        >
+          <img
+            src={previewUrl}
+            alt={`Preview ${document.filename}`}
+            style={{ width: `${Math.round(100 * zoom)}%`, maxWidth: 'none' }}
+            className="rounded border border-slate-200 object-contain"
+          />
+        </div>
+      </div>
+    );
   }
   return <p className="p-3 text-xs text-amber-800">Định dạng này chưa có bộ dựng preview trong app.</p>;
 }
@@ -285,10 +528,34 @@ interface SourcePreviewPaneProps {
   title: string;
   documents: SessionDetail['documents'];
   initialFilename?: string;
+  highlightValue?: string;
+  highlightMode?: HighlightMode;
+  side: 'A' | 'B';
+  activeSide: 'A' | 'B' | null;
+  activeCheckId: string | null;
+  onSelectSide: (side: 'A' | 'B', value?: string) => void;
 }
 
-function SourcePreviewPane({ sessionId, title, documents, initialFilename }: SourcePreviewPaneProps) {
+function SourcePreviewPane({
+  sessionId,
+  title,
+  documents,
+  initialFilename,
+  highlightValue,
+  highlightMode = 'none',
+  side,
+  activeSide,
+  activeCheckId,
+  onSelectSide,
+}: SourcePreviewPaneProps) {
   const [selectedFilename, setSelectedFilename] = useState(initialFilename ?? '');
+  const [selectedExtractedKey, setSelectedExtractedKey] = useState<string | null>(null);
+  useEffect(() => {
+    if (initialFilename) setSelectedFilename(initialFilename);
+  }, [initialFilename]);
+  useEffect(() => {
+    setSelectedExtractedKey(null);
+  }, [activeCheckId, side]);
   const document = documents.find((item) => item.filename === selectedFilename) ?? documents[0];
   const extractedRows = document
     ? Object.entries(document.extracted).filter(
@@ -305,7 +572,17 @@ function SourcePreviewPane({ sessionId, title, documents, initialFilename }: Sou
     : [];
 
   return (
-    <section className="min-w-0 rounded-lg border border-dof-border bg-white">
+    <section
+      className={`min-w-0 rounded-lg border bg-white transition-all ${
+        highlightMode === 'selected'
+          ? 'border-blue-400 ring-2 ring-blue-300/70 shadow-lg shadow-blue-100'
+          : highlightMode === 'counterpart'
+            ? 'border-amber-400 ring-2 ring-amber-300/70 shadow-lg shadow-amber-100'
+            : highlightMode === 'neutral'
+              ? 'border-dof-crimson ring-1 ring-dof-crimson/40'
+              : 'border-dof-border'
+      }`}
+    >
       <div className="flex items-center justify-between gap-2 border-b border-dof-border p-3">
         <div className="min-w-0">
           <h4 className="text-xs font-bold text-dof-navy">{title}</h4>
@@ -346,14 +623,34 @@ function SourcePreviewPane({ sessionId, title, documents, initialFilename }: Sou
               <div className="max-h-44 overflow-auto rounded border border-slate-200">
                 <table className="w-full text-[10px]">
                   <tbody className="divide-y divide-slate-100">
-                    {extractedRows.map(([key, value]) => (
-                      <tr key={key}>
+                    {extractedRows.map(([key, value]) => {
+                      const rowHighlighted =
+                        highlightMode !== 'none' && isValueRelevantToCheck(value, highlightValue);
+                      const rowSelected = activeSide === side && selectedExtractedKey === key;
+                      return (
+                      <tr
+                        key={key}
+                        onClick={() => {
+                          setSelectedExtractedKey(key);
+                          onSelectSide(side, formatPreviewValue(value));
+                        }}
+                        className={`cursor-pointer ${rowSelected
+                          ? 'bg-blue-100 ring-2 ring-inset ring-blue-500'
+                          : rowHighlighted
+                            ? highlightMode === 'selected'
+                              ? 'bg-blue-100 ring-1 ring-inset ring-blue-400'
+                              : highlightMode === 'counterpart'
+                                ? 'bg-amber-100 ring-1 ring-inset ring-amber-400'
+                                : 'bg-red-50 ring-1 ring-inset ring-dof-crimson/40'
+                            : ''}`}
+                      >
                         <th className="w-2/5 bg-slate-50 px-2 py-1 text-left font-medium text-slate-600">
                           {key.replace(/_/g, ' ')}
                         </th>
                         <td className="break-words px-2 py-1 text-slate-800">{formatPreviewValue(value)}</td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -371,7 +668,12 @@ function SourcePreviewPane({ sessionId, title, documents, initialFilename }: Sou
 
           <div>
             <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500">Preview file gốc</div>
-            <OriginalDocumentPreview key={document.id} sessionId={sessionId} document={document} />
+            <OriginalDocumentPreview
+              key={document.id}
+              sessionId={sessionId}
+              document={document}
+              highlightText={highlightValue}
+            />
           </div>
         </div>
       ) : (
@@ -382,20 +684,38 @@ function SourcePreviewPane({ sessionId, title, documents, initialFilename }: Sou
 }
 
 export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }: Step2AuditPhasesProps) {
-  const [selectedPhase, setSelectedPhase] = useState<number>(session.session.current_phase ?? 0);
+  const activePhaseNums = session.phase_definitions.map((phase) => phase.num);
+  const initialPhase = activePhaseNums.includes(session.session.current_phase)
+    ? session.session.current_phase
+    : activePhaseNums[0] ?? 0;
+  const [selectedPhase, setSelectedPhase] = useState<number>(initialPhase);
   const [viewMode, setViewMode] = useState<'table' | 'json'>('table');
   const [loading, setLoading] = useState(false);
+  const [runningAllPhase, setRunningAllPhase] = useState<number | null>(null);
   const [error, setError] = useState('');
   const [editingCheck, setEditingCheck] = useState<AuditCheck | null>(null);
   const [editValA, setEditValA] = useState('');
   const [editValB, setEditValB] = useState('');
   const [editStatus, setEditStatus] = useState<CheckStatus>('PASS');
   const [editAction, setEditAction] = useState('');
+  const [activeCheckId, setActiveCheckId] = useState<string | null>(null);
+  const [activeSide, setActiveSide] = useState<'A' | 'B' | null>(null);
+  const [selectedHighlightValue, setSelectedHighlightValue] = useState<string | null>(null);
+
+  useEffect(() => {
+    setActiveCheckId(null);
+    setActiveSide(null);
+    setSelectedHighlightValue(null);
+  }, [selectedPhase]);
 
   const phaseObj = session.phases.find((p) => p.phase_num === selectedPhase);
   const phaseDef = session.phase_definitions.find((d) => d.num === selectedPhase);
+  const priorPhaseNums = activePhaseNums.filter((phaseNum) => phaseNum < selectedPhase);
+  const previousPhaseNum = priorPhaseNums[priorPhaseNums.length - 1];
+  const nextPhaseNum = activePhaseNums.find((phaseNum) => phaseNum > selectedPhase);
   const prevConfirmed =
-    selectedPhase === 0 || Boolean(session.phases.find((p) => p.phase_num === selectedPhase - 1)?.confirmed);
+    previousPhaseNum === undefined ||
+    Boolean(session.phases.find((p) => p.phase_num === previousPhaseNum)?.confirmed);
 
   const handleRunPhase = async () => {
     setLoading(true);
@@ -410,14 +730,39 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
     }
   };
 
+  const handleRunAllPhases = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      for (const phaseNum of activePhaseNums) {
+        setRunningAllPhase(phaseNum);
+        try {
+          const phaseResult = await api.runPhase(session.session.id, phaseNum);
+          onSessionUpdated(phaseResult);
+          const confirmedResult = await api.confirmPhase(session.session.id, phaseNum);
+          onSessionUpdated(confirmedResult);
+        } catch (e) {
+          const detail = e instanceof Error ? e.message : 'Lỗi không xác định';
+          throw new Error(`Dừng tại P${phaseNum}: ${detail}`);
+        }
+      }
+      onFinishToReport();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Lỗi chạy toàn bộ quy trình audit');
+    } finally {
+      setRunningAllPhase(null);
+      setLoading(false);
+    }
+  };
+
   const handleConfirmPhase = async () => {
     setLoading(true);
     setError('');
     try {
       const updated = await api.confirmPhase(session.session.id, selectedPhase);
       onSessionUpdated(updated);
-      if (selectedPhase < 8) {
-        setSelectedPhase(selectedPhase + 1);
+      if (nextPhaseNum !== undefined) {
+        setSelectedPhase(nextPhaseNum);
       } else {
         onFinishToReport();
       }
@@ -478,16 +823,25 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
   };
   const sourceDocumentsA = sourceDocuments('source_file_1');
   const sourceDocumentsB = sourceDocuments('source_file_2');
+  const activeCheck =
+    checks.find((c) => c.id === activeCheckId) ??
+    (selectedPhase === 1 ? checks.find((c) => c.id === '1.4') : undefined) ??
+    checks[0];
+  const highlightMode = (side: 'A' | 'B'): HighlightMode => {
+    if (!activeCheckId) return 'none';
+    if (!activeSide) return 'neutral';
+    return activeSide === side ? 'selected' : 'counterpart';
+  };
 
   return (
-    <div className="max-w-6xl mx-auto p-6 space-y-5">
-      {/* Phase 0-8 Stepper Bar */}
+    <div className="max-w-[1600px] mx-auto p-6 space-y-5">
+      {/* Active phase stepper */}
       <div className="bg-white rounded-xl border border-dof-border p-4 shadow-sm">
         <div className="flex items-center justify-between mb-3">
           <div>
-            <h2 className="text-sm font-bold text-dof-navy">Tiến trình Audit Theo Phase (Mỗi lượt 1 Phase)</h2>
+            <h2 className="text-sm font-bold text-dof-navy">Tiến trình Audit Theo Phase</h2>
             <p className="text-xs text-slate-500">
-              PO: <strong>{session.session.po_number || 'N/A'}</strong> • Contract:{' '}
+              Chạy từng phase hoặc tự động P1–P7. PO: <strong>{session.session.po_number || 'N/A'}</strong> • Contract:{' '}
               <strong>{session.session.contract_no || 'N/A'}</strong>
             </p>
           </div>
@@ -503,13 +857,22 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
           )}
         </div>
 
-        <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-9 gap-2">
+        <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
           {session.phase_definitions.map((pd) => {
             const pState = session.phases.find((p) => p.phase_num === pd.num);
             const isSelected = selectedPhase === pd.num;
             const isConfirmed = Boolean(pState?.confirmed);
             const isUnlocked =
-              pd.num === 0 || Boolean(session.phases.find((p) => p.phase_num === pd.num - 1)?.confirmed);
+              pd.num === 0 ||
+              Boolean(
+                session.phases.find(
+                  (p) =>
+                    p.phase_num ===
+                    activePhaseNums.filter((phaseNum) => phaseNum < pd.num)[
+                      activePhaseNums.filter((phaseNum) => phaseNum < pd.num).length - 1
+                    ]
+                )?.confirmed
+              );
             return (
               <button
                 key={pd.num}
@@ -583,12 +946,28 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
 
             <button
               type="button"
+              onClick={handleRunAllPhases}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-45"
+            >
+              {runningAllPhase !== null ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Play className="w-3.5 h-3.5" />
+              )}
+              {runningAllPhase !== null
+                ? `Đang chạy P${runningAllPhase}...`
+                : 'Chạy toàn bộ P1–P7 → Báo cáo'}
+            </button>
+
+            <button
+              type="button"
               onClick={handleRunPhase}
               disabled={loading || !prevConfirmed}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-dof-navy text-white text-xs font-semibold hover:bg-dof-navy-dark disabled:opacity-45"
             >
               {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
-              {hasRun ? `Chạy lại Phase ${selectedPhase}` : `Chạy Phase ${selectedPhase}`}
+              {hasRun ? `Chạy lại P${selectedPhase}` : `Chạy P${selectedPhase}`}
             </button>
 
             {hasRun && (
@@ -599,7 +978,9 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-dof-crimson text-white text-xs font-semibold hover:bg-dof-crimson-dark disabled:opacity-50"
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                {selectedPhase < 8 ? `Xác nhận & Sang Phase ${selectedPhase + 1}` : 'Chốt Phase 8 & Xem Báo cáo'}
+                {nextPhaseNum !== undefined
+                  ? `Xác nhận & Sang Phase ${nextPhaseNum}`
+                  : 'Chốt & Xem Báo cáo'}
               </button>
             )}
           </div>
@@ -609,7 +990,7 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
           <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs flex items-center gap-2">
             <Lock className="w-4 h-4 shrink-0" />
             <span>
-              Theo quy trình từng bước, vui lòng chạy và bấm <strong>Xác nhận</strong> ở Phase {selectedPhase - 1} trước khi chạy Phase {selectedPhase}.
+              Theo quy trình từng bước, vui lòng chạy và bấm <strong>Xác nhận</strong> ở P{previousPhaseNum} trước khi chạy P{selectedPhase}.
             </span>
           </div>
         )}
@@ -623,82 +1004,58 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
 
         {phaseObj?.summary_text && (
           <div className="p-3 rounded-lg bg-slate-50 border border-dof-border text-xs text-slate-700">
-            <strong>Tóm tắt Phase {selectedPhase}:</strong> {phaseObj.summary_text}
+            <strong>Tóm tắt P{selectedPhase}:</strong> {phaseObj.summary_text}
           </div>
         )}
 
         {hasRun && (
           <div className="space-y-3">
             <div>
-              <h4 className="text-sm font-bold text-dof-navy">Preview đối chứng hai nguồn • Phase {selectedPhase}</h4>
+              <h4 className="text-sm font-bold text-dof-navy">Preview đối chứng hai nguồn • P{selectedPhase}</h4>
               <p className="mt-0.5 text-[11px] text-slate-500">
-                Hàng PASS được tô đậm theo quy tắc kiểm tra của phase; FAIL và THIẾU vẫn được đánh dấu riêng để dễ rà soát.
+                Bấm vào một dòng trong bảng đối chứng bên dưới để đồng bộ đúng cặp file Nguồn A ↔ Nguồn B lên khung Preview lớn.
               </p>
             </div>
-            <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
               <SourcePreviewPane
                 key={`${selectedPhase}-source-a`}
                 sessionId={session.session.id}
-                title="Nguồn A • Chứng từ gốc"
+                title={selectedPhase === 1 && activeCheck?.id === '1.4' ? 'Nguồn A • Commercial Invoice' : 'Nguồn A • Chứng từ gốc (Report / PO)' }
                 documents={sourceDocumentsA}
-                initialFilename={checks[0]?.source_file_1?.split(';')[0]?.trim()}
+                initialFilename={activeCheck?.source_file_1?.split(';')[0]?.trim()}
+                highlightValue={selectedHighlightValue || activeCheck?.giá_trị_A}
+                highlightMode={highlightMode('A')}
+                side="A"
+                activeSide={activeSide}
+                activeCheckId={activeCheckId}
+                onSelectSide={(side, value) => {
+                  setActiveSide(side);
+                  if (value) setSelectedHighlightValue(value);
+                }}
               />
               <SourcePreviewPane
                 key={`${selectedPhase}-source-b`}
                 sessionId={session.session.id}
-                title="Nguồn B • Chứng từ đối chiếu"
+                title={selectedPhase === 1 && activeCheck?.id === '1.4' ? 'Nguồn B • BOL' : 'Nguồn B • Chứng từ đối chiếu'}
                 documents={sourceDocumentsB}
-                initialFilename={checks[0]?.source_file_2?.split(';')[0]?.trim()}
+                initialFilename={activeCheck?.source_file_2?.split(';')[0]?.trim()}
+                highlightValue={selectedHighlightValue || activeCheck?.giá_trị_B}
+                highlightMode={highlightMode('B')}
+                side="B"
+                activeSide={activeSide}
+                activeCheckId={activeCheckId}
+                onSelectSide={(side, value) => {
+                  setActiveSide(side);
+                  if (value) setSelectedHighlightValue(value);
+                }}
               />
-            </div>
-            <div className="overflow-x-auto rounded-lg border border-dof-border bg-white">
-              <table className="w-full border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-dof-border bg-slate-50 text-left text-slate-600">
-                    <th className="px-3 py-2 font-semibold">Check / trường đối chiếu</th>
-                    <th className="px-3 py-2 font-semibold">Nguồn A</th>
-                    <th className="px-3 py-2 font-semibold">Nguồn B</th>
-                    <th className="px-3 py-2 font-semibold">Kết quả</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-dof-border">
-                  {checks.map((check) => {
-                    const matched = check.status === 'PASS';
-                    const rowTone =
-                      check.status === 'PASS'
-                        ? 'bg-emerald-50/70 font-bold text-emerald-900'
-                        : check.status === 'FAIL'
-                          ? 'bg-red-50/60 text-red-900'
-                          : check.status === 'THIẾU'
-                            ? 'bg-amber-50/70 text-amber-900'
-                            : 'text-slate-700';
-                    return (
-                      <tr key={`preview-${check.id}`} className={rowTone}>
-                        <th className="px-3 py-2 text-left">
-                          <span>{check.id}</span>
-                          <span className="ml-2 font-normal">{check.bằng_chứng}</span>
-                        </th>
-                        <td className="max-w-xs break-words px-3 py-2">
-                          <div className="text-[10px]">{check.source_file_1 ?? 'Nguồn dữ liệu gốc'}</div>
-                          <div className={matched ? 'font-bold' : ''}>{check.giá_trị_A}</div>
-                        </td>
-                        <td className="max-w-xs break-words px-3 py-2">
-                          <div className="text-[10px]">{check.source_file_2 ?? 'Nguồn dữ liệu đối chiếu'}</div>
-                          <div className={matched ? 'font-bold' : ''}>{check.giá_trị_B}</div>
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2">{check.status} • {check.độ_giống}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
             </div>
           </div>
         )}
 
         {!hasRun ? (
           <div className="py-10 text-center text-sm text-slate-500">
-            Bấm <strong>Chạy Phase {selectedPhase}</strong> để hệ thống trích xuất và đối chiếu các mục kiểm tra.
+            Bấm <strong>Chạy P{selectedPhase}</strong> để hệ thống trích xuất và đối chiếu các mục kiểm tra.
           </div>
         ) : viewMode === 'json' ? (
           <pre className="p-4 rounded-lg bg-slate-900 text-slate-100 text-xs overflow-x-auto leading-relaxed">
@@ -735,18 +1092,53 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
               </thead>
               <tbody className="divide-y divide-dof-border">
                 {checks.map((c) => (
-                  <tr key={c.id} className="hover:bg-slate-50/70 align-top">
+                  <tr
+                    key={c.id}
+                    onClick={() => {
+                      setActiveCheckId(c.id);
+                      setActiveSide(null);
+                    }}
+                    className={`cursor-pointer align-top transition-colors ${
+                      activeCheck?.id === c.id ? 'bg-blue-50/60' : 'hover:bg-slate-50/70'
+                    }`}
+                  >
                     <td className="py-2.5 px-3 font-bold text-dof-navy whitespace-nowrap">{c.id}</td>
                     <td className="py-2.5 px-3 whitespace-nowrap">
                       <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${STATUS_BADGE[c.status]}`}>
                         {c.status}
                       </span>
                     </td>
-                    <td className="py-2.5 px-3 max-w-[240px] break-words">
+                    <td
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setActiveCheckId(c.id);
+                        setActiveSide('A');
+                      }}
+                      className={`cursor-pointer py-2.5 px-3 max-w-[240px] break-words transition-colors ${
+                        activeCheck?.id === c.id && activeSide === 'A'
+                          ? 'bg-blue-100 ring-1 ring-inset ring-blue-400'
+                          : activeCheck?.id === c.id && activeSide === 'B'
+                            ? 'bg-amber-100 ring-1 ring-inset ring-amber-400'
+                            : ''
+                      }`}
+                    >
                       <div className="text-[10px] font-semibold text-dof-navy">{c.source_file_1 ?? 'Nguồn dữ liệu gốc'}</div>
                       <div className="mt-1 text-slate-700">{c.giá_trị_A}</div>
                     </td>
-                    <td className="py-2.5 px-3 max-w-[240px] break-words">
+                    <td
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        setActiveCheckId(c.id);
+                        setActiveSide('B');
+                      }}
+                      className={`cursor-pointer py-2.5 px-3 max-w-[240px] break-words transition-colors ${
+                        activeCheck?.id === c.id && activeSide === 'B'
+                          ? 'bg-blue-100 ring-1 ring-inset ring-blue-400'
+                          : activeCheck?.id === c.id && activeSide === 'A'
+                            ? 'bg-amber-100 ring-1 ring-inset ring-amber-400'
+                            : ''
+                      }`}
+                    >
                       <div className="text-[10px] font-semibold text-dof-navy">{c.source_file_2 ?? 'Nguồn dữ liệu đối chiếu'}</div>
                       <div className="mt-1 text-slate-700">{c.giá_trị_B}</div>
                     </td>

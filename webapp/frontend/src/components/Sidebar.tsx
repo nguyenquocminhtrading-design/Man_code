@@ -35,7 +35,7 @@ export function Sidebar({
             {!collapsed && (
               <div className="min-w-0 flex-1">
                 <div className="text-sm font-bold tracking-wide leading-tight">DAN ON FOODS</div>
-                <div className="text-[11px] text-slate-300">Export Audit • Phase 0–8</div>
+                <div className="text-[11px] text-slate-300">Export Audit • P1 → P2 → P3 → P4 → P5 → P6 → P7</div>
               </div>
             )}
             <button
@@ -109,7 +109,7 @@ export function Sidebar({
               <span>Bộ Chứng Từ Mẫu</span>
             </div>
             <p className="text-[11px] text-slate-300 leading-relaxed mb-3">
-              Nạp nhanh 9 file thực tế trong thư mục <code>Docs IPO26102600008</code> để chạy thử Phase 0–8.
+              Nạp nhanh 9 file thực tế trong thư mục <code>Docs IPO26102600008</code> để chạy thử P1 → P2 → P3 → P4 → P5 → P6 → P7.
             </p>
             <button
               type="button"

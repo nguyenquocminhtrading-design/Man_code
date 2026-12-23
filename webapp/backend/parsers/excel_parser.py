@@ -50,6 +50,16 @@ def _date_from_value(value: Any) -> str:
     return f"{year}-{month:02d}-{day:02d}"
 
 
+def _date_from_day_month_year(value: Any) -> str:
+    match = re.search(r"(\d{1,2})[/-](\d{1,2})[/-](\d{4})", str(value or ""))
+    if not match:
+        return ""
+    day, month, year = (int(part) for part in match.groups())
+    if not (1900 <= year <= 2200 and 1 <= month <= 12 and 1 <= day <= 31):
+        return ""
+    return f"{year}-{month:02d}-{day:02d}"
+
+
 def _read_xls_sheets(path: Path) -> dict[str, list[list[Any]]]:
     wb = xlrd.open_workbook(str(path))
     out: dict[str, list[list[Any]]] = {}
@@ -238,6 +248,15 @@ def parse_excel_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str
 
         data["shipper"] = data["seller_name"]
         data["consignee"] = data["buyer_name"]
+
+    # TKX sheet: "Ngày phát hành" is the commercial invoice issue date.
+    tkx_sheet = sheets.get("TKX") or []
+    for row in tkx_sheet:
+        joined = " ".join(str(v).strip() for v in row if v is not None and str(v).strip())
+        if re.search(r"ngày\s*phát\s*hành", joined, re.I):
+            data["invoice_date"] = _date_from_day_month_year(joined)
+            if data["invoice_date"]:
+                break
 
     # Parse BBD.xlsx and Shelf life.xlsx (CO list theo lot).
     if "Sheet4" in sheets or "Shelf Life List" in sheets or doc_type == "co_lot_list":

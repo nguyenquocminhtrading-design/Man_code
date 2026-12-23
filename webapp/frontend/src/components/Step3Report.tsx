@@ -26,7 +26,7 @@ export function Step3Report({ session }: Step3ReportProps) {
     return (
       <div className="p-12 flex items-center justify-center text-slate-500 gap-2 text-sm">
         <Loader2 className="w-4 h-4 animate-spin" />
-        Đang tổng hợp báo cáo Audit Phase 8...
+        Đang tổng hợp báo cáo Audit...
       </div>
     );
   }
@@ -44,7 +44,7 @@ export function Step3Report({ session }: Step3ReportProps) {
       {/* Header & Export */}
       <div className="bg-white rounded-xl border border-dof-border p-6 shadow-sm flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div>
-          <div className="text-xs font-semibold text-dof-crimson uppercase tracking-wider">Báo cáo Tổng hợp • Phase 8</div>
+          <div className="text-xs font-semibold text-dof-crimson uppercase tracking-wider">Báo cáo Tổng hợp</div>
           <h1 className="text-xl font-bold text-dof-navy mt-0.5">{report.title}</h1>
           <p className="text-xs text-slate-500 mt-1">
             PO: <strong>{report.po_number || 'N/A'}</strong> • Contract: <strong>{report.contract_no || 'N/A'}</strong>

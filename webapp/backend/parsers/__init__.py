@@ -22,7 +22,11 @@ def guess_doc_type(filename: str) -> str | None:
         return "co"
     if re.search(r"\b(?:bill of lading|b\s*/?\s*l|bol|sgn\d*)\b", normalized):
         return "bol"
-    if re.search(r"\breport\w*|\bnsx\b|\bmanufacture date report\b", normalized):
+    if re.search(r"\b(?:nsx|manufacture date report)\b", normalized):
+        return "doc_report"
+    if re.search(r"\breport\w*", normalized):
+        if Path(name).suffix.lower() in {".docx", ".doc", ".pdf"}:
+            return "contract_word"
         return "doc_report"
     if re.search(r"\b(?:shelf life|bbd\w*|lot list|lot)\b", normalized):
         return "co_lot_list"
