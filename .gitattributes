@@ -8,3 +8,7 @@
 /webapp/release/win-unpacked/DOF[[:space:]]Export[[:space:]]Audit.exe filter=lfs diff=lfs merge=lfs -text
 /webapp/release/win-unpacked/resources/backend/dof-backend.exe filter=lfs diff=lfs merge=lfs -text
 /webapp/release/win-unpacked/resources/tesseract/libtesseract-5.dll filter=lfs diff=lfs merge=lfs -text
+webapp/release/*.exe filter=lfs diff=lfs merge=lfs -text
+webapp/desktop/build/**/*.exe filter=lfs diff=lfs merge=lfs -text
+webapp/desktop/build/**/*.pkg filter=lfs diff=lfs merge=lfs -text
+webapp/desktop/build/**/libtesseract-5.dll filter=lfs diff=lfs merge=lfs -text
