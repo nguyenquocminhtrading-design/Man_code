@@ -83,6 +83,10 @@ class UpdateCheckReq(BaseModel):
     hành_động: str | None = None
 
 
+class RunPhaseReq(BaseModel):
+    fuzzy_threshold: float | None = None
+
+
 def _get_session_or_404(session_id: str) -> dict[str, Any]:
     with get_connection() as conn:
         row = conn.execute("SELECT * FROM audit_sessions WHERE id = ?", (session_id,)).fetchone()
@@ -480,7 +484,11 @@ def load_sample_session() -> dict[str, Any]:
 
 
 @app.post("/api/sessions/{session_id}/phases/{phase_num}/run")
-def run_single_phase(session_id: str, phase_num: int) -> dict[str, Any]:
+def run_single_phase(
+    session_id: str,
+    phase_num: int,
+    req: RunPhaseReq | None = None,
+) -> dict[str, Any]:
     if phase_num not in ACTIVE_PHASE_NUMS:
         raise HTTPException(status_code=400, detail="Phase không còn trong quy trình hiện tại.")
     detail = _get_session_detail(session_id)
@@ -534,11 +542,25 @@ def run_single_phase(session_id: str, phase_num: int) -> dict[str, Any]:
         if p["phase_num"] in ACTIVE_PHASE_NUMS and p["phase_num"] < phase_num
         for c in p.get("checks", [])
     ]
+    sot = dict(session.get("source_of_truth") or {})
+    requested_threshold = req.fuzzy_threshold if req else None
+    if requested_threshold is not None:
+        clamped = max(0.0, min(100.0, float(requested_threshold)))
+        thresholds = dict(sot.get("phase_fuzzy_thresholds") or {})
+        thresholds[str(phase_num)] = clamped
+        sot["phase_fuzzy_thresholds"] = thresholds
+        with get_connection() as conn:
+            conn.execute(
+                "UPDATE audit_sessions SET source_of_truth_json = ? WHERE id = ?",
+                (json.dumps(sot, ensure_ascii=False), session_id),
+            )
+
     checks, summary = run_phase(
         phase_num,
         docs_by_type,
-        session.get("source_of_truth", {}),
+        sot,
         prior_checks=prior_checks,
+        fuzzy_threshold=requested_threshold,
     )
     phase_status = "PASS" if all(c["status"] == "PASS" for c in checks) else "REVIEW"
     now = utc_now_iso()

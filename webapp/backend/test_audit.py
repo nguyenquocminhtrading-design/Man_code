@@ -14,16 +14,23 @@ from main import app
 from standalone_launcher import _app_data_root
 
 
-def test_fuzzy_checks_use_fifty_percent_threshold() -> None:
-    check = _check_fuzzy(
-        "fuzzy-threshold",
+def test_fuzzy_checks_use_eighty_percent_threshold() -> None:
+    fail_check = _check_fuzzy(
+        "fuzzy-threshold-fail",
         "North Coast Wholesale Trading",
         "South Coast Retailing Trading",
         "Fuzzy threshold regression",
     )
+    pass_check = _check_fuzzy(
+        "fuzzy-threshold-pass",
+        "Dan On Foods Corporation",
+        "DAN ON FOODS CORP",
+        "Fuzzy threshold pass",
+    )
 
-    assert check["status"] == "PASS"
-    assert check["độ_giống"] == "62.1%"
+    assert fail_check["status"] == "FAIL"
+    assert fail_check["độ_giống"] == "62.1%"
+    assert pass_check["status"] == "PASS"
 
 
 def test_phase_four_uses_shelf_life_instead_of_bbd() -> None:
@@ -385,3 +392,71 @@ def test_full_active_phase_flow_on_sample_docs() -> None:
         assert "File chứng từ gốc" in headers
         assert "File đối chiếu" in headers
         assert "Giá trị A" not in headers
+
+
+def test_bol_parses_wrapped_seals_sailing_date_and_generic_vessel() -> None:
+    sample_bol = (
+        "DAN ON FOODS CORPORATION - MY PHUOC 3 BRANCH\n"
+        "DATE OF RECEIPT OF CARGO\n"
+        "HO CHI MINH CITY 18 DEC., 2026\n"
+        "VESSEL & VOYAGE SAILING DATE\n"
+        "EVER WARM 25 DEC., 2026\n"
+        "HO CHI MINH CITY SHEKOU\n"
+        "N/M\n"
+        "EMCU1845294/ 6,552 CASE\n"
+        "EMCDAE0295\n"
+        "EGSU0231520/\n"
+        "EMCDAE1855\n"
+        "49465.920 KGS\n"
+        "VOYAGE# 1771-019N\n"
+    )
+    data, status, _ = pdf_parser._parse_document_text("bol", sample_bol, empty_extracted())
+    assert status == "OK"
+    assert data["container_no"] == "EMCU1845294; EGSU0231520"
+    assert data["seal_no"] == "EMCDAE0295; EMCDAE1855"
+    assert data["departure_date"] == "25/12/2026"
+    assert data["vessel_name"] == "EVER WARM 1771-019N"
+
+
+def test_phase_three_uses_fifty_percent_fuzzy_threshold_and_override() -> None:
+    docs_by_type = {
+        "excel_inv_pl": {
+            "filename": "Contract.xls",
+            "filenames": ["Contract.xls"],
+            "extracted": {
+                "port_of_loading": "HO CHI MINH CITY",
+                "destination": "SHEKOU",
+                "port_of_discharge": "SHEKOU",
+                "po_no": "IPO1",
+            },
+        },
+        "bol": {
+            "filename": "BOL.pdf",
+            "filenames": ["BOL.pdf"],
+            "extracted": {
+                "port_of_loading": "HO CHI MINH CITY",
+                "destination": "SHEKOU CHINA",
+                "port_of_discharge": "SHEKOU",
+                "place_of_delivery": "SHEKOU",
+            },
+        },
+        "phyto": {
+            "filename": "Phyto.pdf",
+            "filenames": ["Phyto.pdf"],
+            "extracted": {"port_of_discharge": "SHEKOU, CHINA"},
+        },
+        "po_customer": {
+            "filename": "IPO.pdf",
+            "filenames": ["IPO.pdf"],
+            "extracted": {"po_no": "IPO1"},
+        },
+    }
+    checks_default, _ = run_phase(3, docs_by_type, {})
+    chk_3_3 = next(c for c in checks_default if c["id"] == "3.3")
+    assert chk_3_3["status"] == "PASS"
+    assert "≥50%" in chk_3_3["hành_động"]
+
+    checks_strict, _ = run_phase(3, docs_by_type, {}, fuzzy_threshold=95.0)
+    chk_3_3_strict = next(c for c in checks_strict if c["id"] == "3.3")
+    assert chk_3_3_strict["status"] == "FAIL"
+    assert "< 95%" in chk_3_3_strict["hành_động"]

@@ -65,9 +65,13 @@ export const api = {
     request<SessionDetail>(`/api/sessions/${sessionId}/documents`, {
       method: 'DELETE',
     }),
-  runPhase: (sessionId: string, phaseNum: number) =>
+  runPhase: (sessionId: string, phaseNum: number, fuzzyThreshold?: number) =>
     request<SessionDetail>(`/api/sessions/${sessionId}/phases/${phaseNum}/run`, {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(
+        fuzzyThreshold !== undefined ? { fuzzy_threshold: fuzzyThreshold } : {}
+      ),
     }),
   updateCheck: (
     sessionId: string,

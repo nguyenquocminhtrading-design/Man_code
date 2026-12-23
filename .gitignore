@@ -1,0 +1,18 @@
+# Python
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Node / Frontend
+webapp/frontend/node_modules/
+webapp/frontend/dist/
+
+# Runtime data & uploads
+webapp/backend/uploads/
+webapp/backend/data/*.db
+webapp/backend/data/uploads/
+
+# Build artifacts
+webapp/desktop/build/

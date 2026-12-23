@@ -322,6 +322,83 @@ def _parse_phyto(text: str, data: dict[str, Any]) -> None:
             data["phyto_gross_weight"] = f"{match.group(1)} KGS"
 
 
+def _normalize_bol_date(raw: str) -> str:
+    months = {
+        "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
+        "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
+    }
+    m = re.search(r"(\d{1,2})\s+([A-Z]{3})\.?,?\s+(\d{4})", raw, re.I)
+    if m:
+        month = months.get(m.group(2).upper())
+        if month:
+            return f"{int(m.group(1)):02d}/{month:02d}/{int(m.group(3)):04d}"
+    return raw.strip()
+
+
+def _extract_bol_from_pdf_words(path: Path, data: dict[str, Any]) -> None:
+    try:
+        with pymupdf.open(path) as doc:
+            if len(doc) == 0:
+                return
+            words = doc[0].get_text("words")
+    except Exception:
+        return
+
+    containers: list[str] = []
+    seals: list[str] = []
+    for x0, y0, _x1, _y1, word, *_ in words:
+        m_c = re.fullmatch(r"([A-Z]{4}\d{7})/?", word.strip().upper())
+        if not m_c:
+            continue
+        c_num = m_c.group(1)
+        if c_num not in containers:
+            containers.append(c_num)
+        # Look for seal directly below at the same x-column
+        candidates = [
+            (wy0, wtext.strip().upper())
+            for wx0, wy0, _wx1, _wy1, wtext, *_ in words
+            if 0 < (wy0 - y0) <= 25
+            and abs(wx0 - x0) <= 25
+            and re.fullmatch(r"[A-Z0-9\-]{5,20}", wtext.strip().upper())
+            and not re.fullmatch(r"\d+", wtext.strip())
+            and not re.fullmatch(r"[A-Z]{4}\d{7}/?", wtext.strip().upper())
+        ]
+        if candidates:
+            candidates.sort(key=lambda item: item[0])
+            seal_val = candidates[0][1]
+            if seal_val not in seals:
+                seals.append(seal_val)
+
+    if containers:
+        data["container_no"] = "; ".join(containers)
+    if seals:
+        data["seal_no"] = "; ".join(seals)
+
+    # Locate SAILING DATE label and extract the date directly underneath it
+    sailing_anchor: tuple[float, float] | None = None
+    for i, (x0, y0, _x1, _y1, word, *_rest) in enumerate(words):
+        if word.strip().upper() == "SAILING":
+            for nx0, ny0, _nx1, _ny1, nword, *_nrest in words[i + 1 : i + 5]:
+                if nword.strip().upper().rstrip(":") == "DATE" and abs(ny0 - y0) <= 5:
+                    sailing_anchor = (x0, y0)
+                    break
+        if sailing_anchor:
+            break
+
+    if sailing_anchor:
+        sx0, sy0 = sailing_anchor
+        date_words = [
+            (wy0, wx0, wtext)
+            for wx0, wy0, _wx1, _wy1, wtext, *_ in words
+            if 0 < (wy0 - sy0) <= 35 and (sx0 - 15) <= wx0 <= (sx0 + 140)
+        ]
+        date_words.sort(key=lambda item: (round(item[0] / 4), item[1]))
+        joined = " ".join(item[2] for item in date_words)
+        m_date = re.search(r"(\d{1,2}\s+[A-Z]{3}\.?,?\s+\d{4})", joined, re.I)
+        if m_date:
+            data["departure_date"] = _normalize_bol_date(m_date.group(1))
+
+
 def _parse_bol(text: str, data: dict[str, Any]) -> None:
     m_exp = re.search(r"DAN ON FOODS[^\n]+", text, re.I)
     if m_exp:
@@ -331,12 +408,36 @@ def _parse_bol(text: str, data: dict[str, Any]) -> None:
     if m_imp:
         data["consignee"] = m_imp.group(0).strip()
         data["buyer_name"] = data["consignee"]
-    m_ves = re.search(r"(EVER\s+WORLD)", text, re.I)
-    if m_ves:
-        data["vessel_name"] = m_ves.group(1).strip()
-    m_dep = re.search(r"(\d{1,2}\s+[A-Z]{3}\.?,?\s+\d{4})", text, re.I)
-    if m_dep:
-        data["departure_date"] = m_dep.group(1).strip()
+    if not data["vessel_name"]:
+        m_ves = re.search(
+            r"VESSEL\s*(?:&|AND)?\s*VOYAGE[^\n]*\n\s*([A-Z][A-Z0-9\s]{2,35}?)\s+\d{1,2}\s+[A-Z]{3}\.?,?\s+\d{4}",
+            text,
+            re.I,
+        )
+        if not m_ves:
+            ves_matches = re.findall(
+                r"^\s*([A-Z][A-Z0-9\s]{2,35}?)\s+\d{1,2}\s+[A-Z]{3}\.?,?\s+\d{4}",
+                text,
+                re.I | re.M,
+            )
+            non_port = [v for v in ves_matches if "HO CHI MINH" not in v.upper()]
+            if non_port:
+                data["vessel_name"] = " ".join(non_port[0].split())
+        else:
+            data["vessel_name"] = " ".join(m_ves.group(1).split())
+    if not data["departure_date"]:
+        m_sail = re.search(
+            r"SAILING\s+DATE[^\n]*\n[^\n]*?(\d{1,2}\s+[A-Z]{3}\.?,?\s+\d{4})",
+            text,
+            re.I,
+        )
+        if m_sail:
+            data["departure_date"] = _normalize_bol_date(m_sail.group(1))
+        else:
+            dates = re.findall(r"(\d{1,2}\s+[A-Z]{3}\.?,?\s+\d{4})", text, re.I)
+            if dates:
+                chosen = dates[1] if len(dates) >= 2 else dates[0]
+                data["departure_date"] = _normalize_bol_date(chosen)
     if "HO CHI MINH" in text.upper():
         data["port_of_loading"] = "HO CHI MINH CITY"
     if "SHEKOU" in text.upper():
@@ -344,12 +445,24 @@ def _parse_bol(text: str, data: dict[str, Any]) -> None:
         data["place_of_delivery"] = "SHEKOU"
         data["destination"] = "SHEKOU"
 
-    m_cntr = re.search(r"\b([A-Z]{4}\d{7})\b", text)
-    if m_cntr:
-        data["container_no"] = m_cntr.group(1)
-    m_seal = re.search(r"SEAL(?:\s*NO\.?)?[:\s]*([A-Z0-9\-]{5,})", text, re.I)
-    if m_seal:
-        data["seal_no"] = m_seal.group(1)
+    if not data["container_no"]:
+        cntrs = list(dict.fromkeys(re.findall(r"\b([A-Z]{4}\d{7})\b", text)))
+        if cntrs:
+            data["container_no"] = "; ".join(cntrs)
+    if not data["seal_no"]:
+        m_seal = re.search(r"SEAL(?:\s*NO\.?)?[:\s]*([A-Z0-9\-]{5,})", text, re.I)
+        if m_seal:
+            data["seal_no"] = m_seal.group(1)
+        else:
+            line_seals = re.findall(
+                r"\b[A-Z]{4}\d{7}/[^\n]*\n\s*([A-Z0-9\-]{5,20})\b",
+                text,
+            )
+            valid_seals = [
+                s for s in dict.fromkeys(line_seals) if not re.fullmatch(r"\d+", s)
+            ]
+            if valid_seals:
+                data["seal_no"] = "; ".join(valid_seals)
     m_pal = re.search(r"(\d+)\s*PALLET", text, re.I)
     if m_pal:
         data["pallet_count"] = int(m_pal.group(1))
@@ -446,6 +559,8 @@ def parse_pdf_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str, 
     except Exception as exc:
         data["parse_warnings"].append(f"Lỗi đọc PDF: {exc}")
         return data, "PARSE_ERROR", ""
+    if doc_type == "bol":
+        _extract_bol_from_pdf_words(path, data)
     return _parse_document_text(doc_type, text, data, warnings)
 
 

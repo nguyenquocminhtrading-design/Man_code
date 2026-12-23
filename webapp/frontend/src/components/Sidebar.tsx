@@ -129,7 +129,7 @@ export function Sidebar({
         collapsed ? 'justify-center p-3' : 'gap-2 p-4'
       }`}>
         <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-        {!collapsed && <span>Fuzzy ≥50% • Weight ≥90%</span>}
+        {!collapsed && <span>Fuzzy theo phase (P3/P7 ≥50%) • Weight ≥90%</span>}
       </div>
     </aside>
   );

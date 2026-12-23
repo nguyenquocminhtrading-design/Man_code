@@ -21,6 +21,35 @@ PHASE_DEFINITIONS: list[dict[str, Any]] = [
 
 ACTIVE_PHASE_NUMS = [1, 2, 3, 4, 5, 6, 7]
 
+DEFAULT_PHASE_FUZZY_THRESHOLDS: dict[int, float] = {
+    1: 80.0,
+    2: 80.0,
+    3: 50.0,
+    4: 80.0,
+    5: 80.0,
+    6: 80.0,
+    7: 50.0,
+}
+
+
+def resolve_phase_fuzzy_threshold(
+    phase_num: int,
+    source_of_truth: dict[str, Any] | None = None,
+    override: float | None = None,
+) -> float:
+    if override is not None:
+        return max(0.0, min(100.0, float(override)))
+    if source_of_truth and isinstance(source_of_truth.get("phase_fuzzy_thresholds"), dict):
+        saved = source_of_truth["phase_fuzzy_thresholds"].get(str(phase_num))
+        if saved is None:
+            saved = source_of_truth["phase_fuzzy_thresholds"].get(phase_num)
+        if saved is not None:
+            try:
+                return max(0.0, min(100.0, float(saved)))
+            except (TypeError, ValueError):
+                pass
+    return DEFAULT_PHASE_FUZZY_THRESHOLDS.get(phase_num, 80.0)
+
 
 def previous_active_phase(phase_num: int) -> int | None:
     prior = [num for num in ACTIVE_PHASE_NUMS if num < phase_num]
@@ -171,7 +200,7 @@ def _check_fuzzy(
     val_a: Any,
     val_b: Any,
     evidence: str,
-    threshold: float = 50.0,
+    threshold: float = 80.0,
     source_truth: str = "Contract / PO khách",
     risk: str = "Trung bình",
 ) -> dict[str, Any]:
@@ -240,11 +269,15 @@ def _check_weight(
 def run_phase(
     phase_num: int,
     docs_by_type: dict[str, dict[str, Any]],
-    source_of_truth: dict[str, str],
+    source_of_truth: dict[str, Any],
     prior_checks: list[dict[str, Any]] | None = None,
+    fuzzy_threshold: float | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
     """Run exactly one active phase and return (checks, summary_text)."""
     display_phase = phase_num
+    phase_fuzzy_threshold = resolve_phase_fuzzy_threshold(
+        display_phase, source_of_truth, fuzzy_threshold
+    )
     phase_num = {1: 0, 2: 2, 3: 3, 4: 6, 5: 7, 6: 7, 7: 7}.get(phase_num, phase_num)
     po = docs_by_type.get("po_customer", {}).get("extracted", {})
     excel = docs_by_type.get("excel_inv_pl", {}).get("extracted", {})
@@ -347,7 +380,7 @@ def run_phase(
             f"{po.get('seller_name', '')} | {po.get('buyer_name', '')}",
             f"{contract.get('seller_name', '') or excel.get('seller_name', '')} | {contract.get('buyer_name', '') or excel.get('buyer_name', '')}",
             "PO ↔ Contract (Seller & Buyer)",
-            50.0, "PO khách / Contract",
+            phase_fuzzy_threshold, "PO khách / Contract",
         ))
         # (Mục 1.5 trùng kiểm tra trọng lượng với Phase 4.4 và 5.3 nên được gộp về Phase 4 & 5)
 
@@ -355,16 +388,16 @@ def run_phase(
         checks.append(_check_fuzzy(
             "2.1", contract.get("shipper") or contract.get("seller_name"),
             excel.get("shipper") or excel.get("seller_name"),
-            "Contract ↔ Excel Invoice-PL (Shipper)", 50.0, "Contract",
+            "Contract ↔ Excel Invoice-PL (Shipper)", phase_fuzzy_threshold, "Contract",
         ))
         checks.append(_check_fuzzy(
             "2.2", contract.get("consignee") or contract.get("buyer_name"),
             excel.get("consignee") or excel.get("buyer_name"),
-            "Contract ↔ Excel Invoice-PL (Consignee)", 50.0, "Contract",
+            "Contract ↔ Excel Invoice-PL (Consignee)", phase_fuzzy_threshold, "Contract",
         ))
         checks.append(_check_fuzzy(
             "2.3", contract.get("commodity_name"), excel.get("commodity_name"),
-            "Contract ↔ Excel Pack-Inv 1 (Name of commodity)", 50.0, "Contract",
+            "Contract ↔ Excel Pack-Inv 1 (Name of commodity)", phase_fuzzy_threshold, "Contract",
         ))
         c_amt = _fmt_num(contract.get("total_amount"))
         e_amt = _fmt_num(excel.get("total_amount"))
@@ -388,17 +421,17 @@ def run_phase(
             "3.1",
             f"{excel.get('port_of_loading', '')} -> {excel.get('destination', '')}",
             f"{bol.get('port_of_loading', '')} -> {bol.get('destination', '')}",
-            "Contract/Excel ↔ BOL (Loading port & Destination)", 50.0, "Contract",
+            "Contract/Excel ↔ BOL (Loading port & Destination)", phase_fuzzy_threshold, "Contract",
         ))
         checks.append(_check_fuzzy(
             "3.2",
             f"{excel.get('port_of_discharge', '')} / {excel.get('destination', '')}",
             f"{bol.get('port_of_discharge', '')} / {bol.get('place_of_delivery', '')}",
-            "BOL (Port of discharge & Place of delivery) ↔ Contract", 50.0, "Contract",
+            "BOL (Port of discharge & Place of delivery) ↔ Contract", phase_fuzzy_threshold, "Contract",
         ))
         checks.append(_check_fuzzy(
             "3.3", excel.get("port_of_discharge"), phyto.get("port_of_discharge"),
-            "Contract/Excel ↔ Phyto (Port of discharge)", 50.0, "Contract",
+            "Contract/Excel ↔ Phyto (Port of discharge)", phase_fuzzy_threshold, "Contract",
         ))
         checks.append(_check_exact(
             "3.4",
@@ -524,14 +557,14 @@ def run_phase(
                 po.get("commodity_name"),
                 phyto.get("phyto_item_name") or phyto.get("commodity_name"),
                 "IPO PDF ↔ Phyto mục 8 (Tên hàng)",
-                50.0, "IPO PDF", "Trung bình",
+                phase_fuzzy_threshold, "IPO PDF", "Trung bình",
             ))
             checks.append(_check_fuzzy(
                 "5.2",
                 f"N.W={_fmt_num(excel.get('net_weight_kg'))} | G.W={_fmt_num(excel.get('gross_weight_kg'))}",
                 f"N.W={phyto.get('phyto_net_weight', '')} | G.W={phyto.get('phyto_gross_weight', '')}",
                 "Contract workbook ↔ Phyto mục 8 (N.W. & G.W.)",
-                50.0, "Contract workbook", "Trung bình",
+                phase_fuzzy_threshold, "Contract workbook", "Trung bình",
             ))
         elif display_phase == 6:
             co_route = f"Dep={co.get('departure_date', '')}, POD={co.get('port_of_discharge', '')}, Vessel={co.get('vessel_name', '')}"
@@ -541,7 +574,7 @@ def run_phase(
                 co_route,
                 bol_route,
                 "CO mục 4.0 ↔ BOL (Ngày đi, cảng dỡ, tàu)",
-                50.0, "CO / BOL", "Trung bình",
+                phase_fuzzy_threshold, "CO / BOL", "Trung bình",
             ))
         else:
             checks.append(_check_fuzzy(
@@ -549,7 +582,7 @@ def run_phase(
                 co.get("port_of_discharge"),
                 excel.get("destination") or excel.get("port_of_discharge"),
                 "CO mục 4.0 ↔ Contract workbook (Cảng/lộ trình)",
-                50.0, "CO / Contract workbook", "Trung bình",
+                phase_fuzzy_threshold, "CO / Contract workbook", "Trung bình",
             ))
 
     source_types = {

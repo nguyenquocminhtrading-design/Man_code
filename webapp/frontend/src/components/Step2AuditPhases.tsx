@@ -36,6 +36,16 @@ interface Step2AuditPhasesProps {
   onFinishToReport: () => void;
 }
 
+const DEFAULT_PHASE_FUZZY: Record<number, number> = {
+  1: 80,
+  2: 80,
+  3: 50,
+  4: 80,
+  5: 80,
+  6: 80,
+  7: 50,
+};
+
 const STATUS_BADGE: Record<CheckStatus, string> = {
   PASS: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   FAIL: 'bg-red-50 text-red-700 border-red-200',
@@ -701,6 +711,17 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
   const [activeCheckId, setActiveCheckId] = useState<string | null>(null);
   const [activeSide, setActiveSide] = useState<'A' | 'B' | null>(null);
   const [selectedHighlightValue, setSelectedHighlightValue] = useState<string | null>(null);
+  const savedThresholds =
+    (session.session.source_of_truth?.phase_fuzzy_thresholds as Record<string, number> | undefined) ?? {};
+  const [phaseThresholds, setPhaseThresholds] = useState<Record<number, number>>(() => ({
+    ...DEFAULT_PHASE_FUZZY,
+    ...Object.fromEntries(
+      Object.entries(savedThresholds).map(([k, v]) => [Number(k), Number(v)])
+    ),
+  }));
+
+  const currentFuzzyThreshold =
+    phaseThresholds[selectedPhase] ?? DEFAULT_PHASE_FUZZY[selectedPhase] ?? 80;
 
   useEffect(() => {
     setActiveCheckId(null);
@@ -721,7 +742,11 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
     setLoading(true);
     setError('');
     try {
-      const updated = await api.runPhase(session.session.id, selectedPhase);
+      const updated = await api.runPhase(
+        session.session.id,
+        selectedPhase,
+        currentFuzzyThreshold
+      );
       onSessionUpdated(updated);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Lỗi chạy phase');
@@ -737,7 +762,9 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
       for (const phaseNum of activePhaseNums) {
         setRunningAllPhase(phaseNum);
         try {
-          const phaseResult = await api.runPhase(session.session.id, phaseNum);
+          const threshold =
+            phaseThresholds[phaseNum] ?? DEFAULT_PHASE_FUZZY[phaseNum] ?? 80;
+          const phaseResult = await api.runPhase(session.session.id, phaseNum, threshold);
           onSessionUpdated(phaseResult);
           const confirmedResult = await api.confirmPhase(session.session.id, phaseNum);
           onSessionUpdated(confirmedResult);
@@ -943,6 +970,28 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
                 JSON
               </button>
             </div>
+
+            {selectedPhase !== 4 && (
+              <label
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700"
+                title="Ngưỡng độ giống Fuzzy (%) áp dụng cho phase này"
+              >
+                <span className="font-medium text-slate-600">Fuzzy ≥</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={currentFuzzyThreshold}
+                  onChange={(e) => {
+                    const next = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+                    setPhaseThresholds((prev) => ({ ...prev, [selectedPhase]: next }));
+                  }}
+                  className="w-12 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-center text-xs font-semibold text-dof-navy focus:border-dof-navy focus:outline-none"
+                />
+                <span className="text-slate-500">%</span>
+              </label>
+            )}
 
             <button
               type="button"

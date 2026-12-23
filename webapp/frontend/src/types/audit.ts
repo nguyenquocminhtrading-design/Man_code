@@ -44,7 +44,7 @@ export interface AuditSession {
   title: string;
   po_number: string;
   contract_no: string;
-  source_of_truth: Record<string, string>;
+  source_of_truth: Record<string, unknown>;
   current_phase: number;
   status: string;
   created_at: string;
