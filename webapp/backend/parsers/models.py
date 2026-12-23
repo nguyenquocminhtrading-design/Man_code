@@ -11,7 +11,7 @@ DOC_TYPES: list[dict[str, str]] = [
     {"key": "phyto", "label": "Phyto (Phytosanitary Certificate)", "required": "true"},
     {"key": "co", "label": "CO (Certificate of Origin)", "required": "true"},
     {"key": "bol", "label": "BOL (Bill of Lading)", "required": "true"},
-    {"key": "doc_report", "label": "File doc report (NSX / BBD)", "required": "true"},
+    {"key": "doc_report", "label": "File doc report (NSX / BBD) — tùy chọn nếu đã có Shelf life", "required": "false"},
     {"key": "co_lot_list", "label": "CO list theo lot / Shelf life / BBD", "required": "false"},
 ]
 

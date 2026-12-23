@@ -460,3 +460,39 @@ def test_phase_three_uses_fifty_percent_fuzzy_threshold_and_override() -> None:
     chk_3_3_strict = next(c for c in checks_strict if c["id"] == "3.3")
     assert chk_3_3_strict["status"] == "FAIL"
     assert "< 95%" in chk_3_3_strict["hành_động"]
+
+
+def test_phase_four_supports_single_file_report_or_shelf_life() -> None:
+    excel_doc = {
+        "filename": "Contract.xls",
+        "filenames": ["Contract.xls"],
+        "extracted": {"quantity_cases": 3276},
+    }
+    report_only = {
+        "excel_inv_pl": excel_doc,
+        "doc_report": {
+            "filename": "Report50001v10.docx",
+            "filenames": ["Report50001v10.docx"],
+            "extracted": {"manufacture_date": "2026-12-12", "quantity_cases": 3276},
+        },
+    }
+    checks_rep, _ = run_phase(4, report_only, {})
+    assert {c["id"]: c["status"] for c in checks_rep} == {"4.1": "PASS", "4.2": "PASS"}
+    assert "Chế độ 1 file (Report)" in checks_rep[0]["bằng_chứng"]
+
+    shelf_only = {
+        "excel_inv_pl": excel_doc,
+        "co_lot_list": {
+            "filename": "Shelf life.xlsx",
+            "filenames": ["Shelf life.xlsx"],
+            "documents": [
+                {
+                    "filename": "Shelf life.xlsx",
+                    "extracted": {"manufacture_date": "2026-12-12", "quantity_cases": 3276},
+                }
+            ],
+        },
+    }
+    checks_shelf, _ = run_phase(4, shelf_only, {})
+    assert {c["id"]: c["status"] for c in checks_shelf} == {"4.1": "PASS", "4.2": "PASS"}
+    assert "Chế độ 1 file (Shelf Life)" in checks_shelf[0]["bằng_chứng"]

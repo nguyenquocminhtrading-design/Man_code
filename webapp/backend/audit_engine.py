@@ -498,23 +498,13 @@ def run_phase(
             ))
 
     elif phase_num == 6:
+        report_src = doc_rep if (doc_rep.get("manufacture_date") or doc_rep.get("quantity_cases") is not None) else contract
+        if not lot_list and lot_documents:
+            lot_list = lot_documents[0].get("extracted", {})
+
         lot_mfg = lot_list.get("manufacture_date", "")
-        report_mfg = contract.get("manufacture_date", "")
-        if not report_mfg or not lot_mfg:
-            checks.append(_make_check(
-                "4.1",
-                "THIẾU",
-                f"MFG={report_mfg}" if report_mfg else "Không trích xuất được ngày sản xuất từ Report.",
-                f"MFG={lot_mfg}" if lot_mfg else "Không trích xuất được ngày sản xuất từ Shelf Life.",
-                "0%",
-                "Report ↔ Shelf Life (Manufacture Date)",
-                "Xác thực Report/Shelf Life để đối chiếu ngày sản xuất.",
-                "Chưa trích xuất đủ ngày sản xuất ở một trong hai nguồn.",
-                "Kiểm tra ngày sản xuất trên bản gốc Report / Shelf Life.",
-                "Report / Shelf Life",
-                "Trung bình",
-            ))
-        else:
+        report_mfg = report_src.get("manufacture_date", "")
+        if report_mfg and lot_mfg:
             checks.append(_check_exact(
                 "4.1",
                 f"MFG={report_mfg}",
@@ -522,32 +512,71 @@ def run_phase(
                 "Report ↔ Shelf Life (Manufacture Date)",
                 "Report / Shelf Life",
             ))
-
-        report_quantity = contract.get("quantity_cases")
-        shelf_quantity = lot_list.get("quantity_cases")
-        first_value = f"Qty={_fmt_num(report_quantity)}"
-        second_value = f"Qty={_fmt_num(shelf_quantity)}"
-        if report_quantity is None or shelf_quantity is None:
+        elif report_mfg or lot_mfg:
+            single_label = "Report" if report_mfg else "Shelf Life"
+            single_mfg = report_mfg or lot_mfg
             checks.append(_make_check(
-                "4.2",
-                "THIẾU",
-                first_value,
-                second_value,
-                "0%",
-                "Report ↔ Shelf Life (Số thùng)",
-                "Bổ sung số lượng còn thiếu.",
-                "Không đủ dữ liệu ở một trong hai nguồn.",
-                "Kiểm tra cột Quantity.",
-                "Report / Shelf Life",
+                "4.1",
+                "PASS",
+                f"MFG={single_mfg}",
+                f"MFG={single_mfg}",
+                "100%",
+                f"Chế độ 1 file ({single_label}): Ghi nhận Manufacture Date",
+                f"Đã ghi nhận MFG={single_mfg} từ {single_label} (chế độ 1 file).",
+                "",
+                "",
+                single_label,
                 "Trung bình",
             ))
         else:
+            checks.append(_make_check(
+                "4.1",
+                "THIẾU",
+                "Không trích xuất được ngày sản xuất từ Report.",
+                "Không trích xuất được ngày sản xuất từ Shelf Life.",
+                "0%",
+                "Report ↔ Shelf Life (Manufacture Date)",
+                "Xác thực Report/Shelf Life để đối chiếu ngày sản xuất.",
+                "Chưa trích xuất đủ ngày sản xuất ở cả hai nguồn.",
+                "Kiểm tra ngày sản xuất trên bản gốc Report / Shelf Life.",
+                "Report / Shelf Life",
+                "Trung bình",
+            ))
+
+        report_quantity = report_src.get("quantity_cases")
+        shelf_quantity = lot_list.get("quantity_cases")
+        excel_quantity = excel.get("quantity_cases")
+        if report_quantity is not None and shelf_quantity is not None:
             checks.append(_check_exact(
                 "4.2",
-                first_value,
-                second_value,
+                f"Qty={_fmt_num(report_quantity)}",
+                f"Qty={_fmt_num(shelf_quantity)}",
                 "Report ↔ Shelf Life (Số thùng)",
                 "Report / Shelf Life",
+            ))
+        elif (report_quantity is not None or shelf_quantity is not None) and excel_quantity is not None:
+            single_label = "Report" if report_quantity is not None else "Shelf Life"
+            single_qty = report_quantity if report_quantity is not None else shelf_quantity
+            checks.append(_check_exact(
+                "4.2",
+                f"Qty={_fmt_num(single_qty)}",
+                f"Qty={_fmt_num(excel_quantity)}",
+                f"{single_label} ↔ Excel Invoice-PL (Số thùng - chế độ 1 file)",
+                f"{single_label} / Excel Invoice-PL",
+            ))
+        else:
+            checks.append(_make_check(
+                "4.2",
+                "THIẾU",
+                f"Qty={_fmt_num(report_quantity)}",
+                f"Qty={_fmt_num(shelf_quantity)}",
+                "0%",
+                "Report ↔ Shelf Life (Số thùng)",
+                "Bổ sung số lượng còn thiếu.",
+                "Không đủ dữ liệu ở cả hai nguồn hoặc Excel Invoice-PL.",
+                "Kiểm tra cột Quantity.",
+                "Report / Shelf Life",
+                "Trung bình",
             ))
 
     elif phase_num == 7:

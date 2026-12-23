@@ -35,8 +35,8 @@ const DEFAULT_DOC_SLOTS = [
   { key: 'phyto', label: 'Phyto (Phytosanitary)', hint: 'Giấy kiểm dịch thực vật (Mục 8)' },
   { key: 'co', label: 'CO (Certificate of Origin)', hint: 'C/O Form RCEP / E / B (Mục 4.0)' },
   { key: 'bol', label: 'BOL (Bill of Lading)', hint: 'Vận đơn đường biển' },
-  { key: 'doc_report', label: 'File doc report (NSX / BBD)', hint: 'Report50001v10.docx' },
-  { key: 'co_lot_list', label: 'CO list theo lot / BBD / Shelf life', hint: 'BBD.xlsx / Shelf life.xlsx' },
+  { key: 'doc_report', label: 'File doc report (NSX / BBD) — 1 trong 2 file', hint: 'Report50001v10.docx (tùy chọn nếu đã có Shelf life)' },
+  { key: 'co_lot_list', label: 'CO list theo lot / BBD / Shelf life — 1 trong 2 file', hint: 'BBD.xlsx / Shelf life.xlsx (tùy chọn nếu đã có Report)' },
 ];
 
 const PARSE_STATUS_LABEL: Record<string, string> = {
