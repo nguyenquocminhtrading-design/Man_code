@@ -92,12 +92,12 @@ PARTNER_PROFILES: dict[str, dict[str, Any]] = {
         "sample_title": "Audit Xuất Khẩu DOLLARAMA • EX2611-33",
         "doc_types": [
             _doc_meta("contract_word", "Contract (Excel)", "true"),
-            _doc_meta("po_customer", "SO / PO khách hàng (PDF)", "true"),
+            _doc_meta("po_customer", "SO / PO khách hàng (PDF)", "false"),
             _doc_meta("excel_inv_pl", "Excel Packing List / Inv", "true"),
-            _doc_meta("commercial_invoice", "Commercial Invoice (PDF)", "true"),
+            _doc_meta("commercial_invoice", "Commercial Invoice (PDF)", "false"),
             _doc_meta("packing_list", "Packing List (PDF)", "true"),
             _doc_meta("co", "CO CPTPP (PDF / Excel)", "true"),
-            _doc_meta("bol", "BOL Draft (ONE Line)", "true"),
+            _doc_meta("bol", "BOL Draft (ONE Line)", "false"),
             _doc_meta("coa", "COA (Certificate of Analysis)", "false"),
             _doc_meta("co_lot_list", "Lot Code List (Excel)", "false"),
         ],
@@ -144,12 +144,12 @@ PARTNER_PROFILES: dict[str, dict[str, Any]] = {
         "sample_title": "Audit Xuất Khẩu LONDON DRUG • EX2611-34",
         "doc_types": [
             _doc_meta("contract_word", "Contract (Excel)", "true"),
-            _doc_meta("po_customer", "Purchase Order (PDF)", "true"),
+            _doc_meta("po_customer", "Purchase Order (PDF)", "false"),
             _doc_meta("excel_inv_pl", "P Inv (Excel)", "true"),
-            _doc_meta("commercial_invoice", "Commercial Invoice (PDF)", "true"),
+            _doc_meta("commercial_invoice", "Commercial Invoice (PDF)", "false"),
             _doc_meta("packing_list", "Packing List (PDF)", "true"),
             _doc_meta("co", "CO CPTPP (PDF / Excel)", "true"),
-            _doc_meta("bol", "Telex HBL (Bill of Lading)", "true"),
+            _doc_meta("bol", "Telex HBL (Bill of Lading)", "false"),
         ],
         "phases": [
             {
@@ -190,9 +190,9 @@ PARTNER_PROFILES: dict[str, dict[str, Any]] = {
         "doc_types": [
             _doc_meta("contract_word", "Contract (Excel)", "true"),
             _doc_meta("excel_inv_pl", "Copy of P Inv (Excel)", "true"),
-            _doc_meta("commercial_invoice", "Commercial Invoice (PDF)", "true"),
+            _doc_meta("commercial_invoice", "Commercial Invoice (PDF)", "false"),
             _doc_meta("packing_list", "Packing List (PDF)", "true"),
-            _doc_meta("bol", "FCR (Forwarder's Cargo Receipt)", "true"),
+            _doc_meta("bol", "FCR (Forwarder's Cargo Receipt)", "false"),
         ],
         "phases": [
             {

@@ -6,13 +6,13 @@ from typing import Any
 
 DOC_TYPES: list[dict[str, str]] = [
     {"key": "contract_word", "label": "Contract (Word/PDF)", "required": "true"},
-    {"key": "po_customer", "label": "PO khách hàng", "required": "true"},
+    {"key": "po_customer", "label": "PO khách hàng", "required": "false"},
     {"key": "excel_inv_pl", "label": "Excel Invoice-Packing List", "required": "true"},
-    {"key": "commercial_invoice", "label": "Commercial Invoice", "required": "true"},
+    {"key": "commercial_invoice", "label": "Commercial Invoice", "required": "false"},
     {"key": "packing_list", "label": "Packing List (PDF)", "required": "false"},
     {"key": "phyto", "label": "Phyto (Phytosanitary Certificate)", "required": "true"},
     {"key": "co", "label": "CO (Certificate of Origin)", "required": "true"},
-    {"key": "bol", "label": "BOL (Bill of Lading)", "required": "true"},
+    {"key": "bol", "label": "BOL (Bill of Lading)", "required": "false"},
     {
         "key": "doc_report",
         "label": "File doc report (NSX / BBD) — tùy chọn nếu đã có Shelf life",

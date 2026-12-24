@@ -870,3 +870,42 @@ def test_tiff_preview_exposes_all_pages(tmp_path, monkeypatch) -> None:
     with pytest.raises(HTTPException) as exc_info:
         main.preview_document("session", 1, page=3)
     assert exc_info.value.status_code == 404
+
+
+def test_missing_ipo_bol_invoice_still_allows_all_partners() -> None:
+    client = TestClient(app)
+    optional_keys = {"po_customer", "bol", "commercial_invoice"}
+    partners = client.get("/api/partners").json()
+    for partner in partners:
+        doc_types = {item["key"]: item for item in partner["doc_types"]}
+        for key in optional_keys & doc_types.keys():
+            assert doc_types[key]["required"] == "false", (partner["id"], key)
+
+    for partner_id, phases in (
+        ("sam", [1, 2, 3, 4, 5, 6, 7]),
+        ("dollarama", [1, 2, 3, 4, 5, 6]),
+        ("dan_d_food", [1, 2, 3, 4, 5]),
+        ("loblaw", [1, 2, 3, 4]),
+    ):
+        created = client.post(
+            "/api/sessions",
+            json={
+                "title": f"missing docs {partner_id}",
+                "source_of_truth": {"partner_id": partner_id},
+            },
+        )
+        assert created.status_code == 200
+        sid = created.json()["session"]["id"]
+
+        for phase_num in phases:
+            run = client.post(f"/api/sessions/{sid}/phases/{phase_num}/run")
+            assert run.status_code == 200, (partner_id, phase_num, run.text)
+            phase_obj = next(
+                item for item in run.json()["phases"] if item["phase_num"] == phase_num
+            )
+            assert phase_obj["checks"]
+            confirm = client.post(f"/api/sessions/{sid}/phases/{phase_num}/confirm")
+            assert confirm.status_code == 200, (partner_id, phase_num, confirm.text)
+
+        assert client.get(f"/api/sessions/{sid}/report").status_code == 200
+        assert client.get(f"/api/sessions/{sid}/export-excel").status_code == 200
