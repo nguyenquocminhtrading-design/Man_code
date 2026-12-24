@@ -1,4 +1,5 @@
 """Document parser dispatcher and filename classifier."""
+
 from __future__ import annotations
 
 import re
@@ -25,9 +26,13 @@ def guess_doc_type(filename: str, partner_id: str = "sam") -> str | None:
             return "co_lot_list"
         if re.match(r"^ex\d+.*\bso\b", normalized) and suffix in {".xls", ".xlsx"}:
             return "co_lot_list"
-        if re.search(r"\b(?:certificate of origin|c\s*/?\s*o|rcep)\b", normalized) or re.match(r"^co\b", normalized):
+        if re.search(
+            r"\b(?:certificate of origin|c\s*/?\s*o|rcep)\b", normalized
+        ) or re.match(r"^co\b", normalized):
             return "co"
-        if re.search(r"\b(?:bill of lading|b\s*/?\s*l|bol|hbl|telex|fcr|oney)\b", normalized) or name.startswith(("oney", "fcr", "telex")):
+        if re.search(
+            r"\b(?:bill of lading|b\s*/?\s*l|bol|hbl|telex|fcr|oney)\b", normalized
+        ) or name.startswith(("oney", "fcr", "telex")):
             return "bol"
         if re.search(r"\b(?:pkl|packing list|pack list)\b", normalized):
             return "packing_list" if suffix == ".pdf" else "excel_inv_pl"
@@ -35,16 +40,25 @@ def guess_doc_type(filename: str, partner_id: str = "sam") -> str | None:
             return "excel_inv_pl"
         if re.search(r"\b(?:contract|agreement)\b", normalized):
             return "contract_word"
-        if re.search(r"\b(?:purchase order|customer po|po)\b", normalized) or re.match(r"^so\b", normalized):
+        if (
+            re.search(r"\b(?:purchase order|customer po|po)\b", normalized)
+            or re.match(r"^po(?:\d+|[-_\s])", name)
+            or re.match(r"^so\b", normalized)
+            or re.match(r"^4510\d{6}", name)
+        ):
             return "po_customer"
         if re.search(r"\b(?:commercial invoice|invoice\w*|inv)\b", normalized):
             return "commercial_invoice"
 
     if re.search(r"\bphyto\w*", normalized):
         return "phyto"
-    if re.search(r"\b(?:certificate of origin|c\s*/?\s*o|rcep)\b", normalized) or re.match(r"^co\d+", normalized):
+    if re.search(
+        r"\b(?:certificate of origin|c\s*/?\s*o|rcep)\b", normalized
+    ) or re.match(r"^co\d+", normalized):
         return "co"
-    if re.search(r"\b(?:bill of lading|b\s*/?\s*l|bol|sgn\d*|hbl|telex|fcr|oney)\b", normalized):
+    if re.search(
+        r"\b(?:bill of lading|b\s*/?\s*l|bol|sgn\d*|hbl|telex|fcr|oney)\b", normalized
+    ):
         return "bol"
     if re.search(r"\b(?:nsx|manufacture date report)\b", normalized):
         return "doc_report"
@@ -71,8 +85,14 @@ def guess_doc_type(filename: str, partner_id: str = "sam") -> str | None:
         r"\b(?:pack inv|packing list|pack list|invoice pl|inv pl|check list|checklist|bk hd|p inv|pkl)\b",
         normalized,
     ):
-        return "packing_list" if suffix == ".pdf" and "pkl" in normalized else "excel_inv_pl"
-    if re.search(r"\b(?:commercial invoice|invoice\w*|inv)\b", normalized) or re.match(r"^docs?\b", normalized):
+        return (
+            "packing_list"
+            if suffix == ".pdf" and "pkl" in normalized
+            else "excel_inv_pl"
+        )
+    if re.search(r"\b(?:commercial invoice|invoice\w*|inv)\b", normalized) or re.match(
+        r"^docs?\b", normalized
+    ):
         return "commercial_invoice"
     return None
 

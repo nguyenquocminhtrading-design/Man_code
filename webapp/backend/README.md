@@ -27,10 +27,10 @@ The confirmed batch is sent to `POST /api/sessions/{session_id}/upload-batch` as
 
 ## In-app document preview
 
-- PDF: rendered locally in the app with PDF.js.
-- DOCX: rendered locally using `docx-preview`.
-- XLS/XLSX: worksheet cells shown in a scrollable grid using the existing local `xlrd`/`openpyxl` readers; large sheets are limited to 1,500 rows by 80 columns.
-- PNG/JPG/TIFF: shown locally; TIFF preview renders the first page.
+- PDF: rendered locally in the app with PDF.js (all pages navigable).
+- DOCX: rendered locally using `docx-preview` (full document).
+- XLS/XLSX: worksheet cells shown in a scrollable, paginated grid using the existing local `xlrd`/`openpyxl` readers; the backend returns the full workbook without truncating rows or columns (the UI paginates large sheets).
+- PNG/JPG/TIFF: shown locally; multi-page TIFF preview exposes every page.
 
 Office previews are intended for side-by-side value checking. They do not promise pixel-perfect print/page layout, Excel styling, charts, or every Word feature. The original source file remains available for download. No OnlyOffice Document Server, Docker, LibreOffice or cloud converter is required.
 

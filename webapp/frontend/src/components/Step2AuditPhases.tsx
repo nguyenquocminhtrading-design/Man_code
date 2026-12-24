@@ -130,10 +130,12 @@ interface WorkbookSheetPreview {
 
 interface WorkbookPreview {
   sheets: WorkbookSheetPreview[];
-  truncated: boolean;
-  row_limit: number;
-  column_limit: number;
+  truncated?: boolean;
+  row_limit?: number | null;
+  column_limit?: number | null;
 }
+
+const PREVIEW_ROWS_PER_PAGE = 200;
 
 function columnName(index: number): string {
   let value = index + 1;
@@ -148,29 +150,64 @@ function columnName(index: number): string {
 
 function SpreadsheetPreview({ workbook, highlightText }: { workbook: WorkbookPreview; highlightText?: string }) {
   const [selectedSheet, setSelectedSheet] = useState(workbook.sheets[0]?.name ?? '');
+  const [page, setPage] = useState(1);
   const sheet = workbook.sheets.find((item) => item.name === selectedSheet) ?? workbook.sheets[0];
+  useEffect(() => {
+    setPage(1);
+  }, [workbook, selectedSheet]);
   if (!sheet) return <p className="p-3 text-xs text-amber-800">Không có worksheet để xem.</p>;
+
+  const columnCount = sheet.rows.reduce((max, row) => Math.max(max, row.length), 0);
+  const totalRows = sheet.rows.length;
+  const totalPages = Math.max(1, Math.ceil(totalRows / PREVIEW_ROWS_PER_PAGE));
+  const currentPage = Math.min(page, totalPages);
+  const startRow = (currentPage - 1) * PREVIEW_ROWS_PER_PAGE;
+  const visibleRows = sheet.rows.slice(startRow, startRow + PREVIEW_ROWS_PER_PAGE);
+  const headerRow = sheet.rows[0] ?? [];
 
   return (
     <div className="space-y-2">
-      {workbook.sheets.length > 1 && (
-        <label className="flex items-center gap-2 text-[10px] font-semibold text-slate-600">
-          Sheet
-          <select
-            value={sheet.name}
-            onChange={(event) => setSelectedSheet(event.target.value)}
-            className="rounded border border-slate-300 px-2 py-1"
-          >
-            {workbook.sheets.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
-          </select>
-        </label>
-      )}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {workbook.sheets.length > 1 ? (
+          <label className="flex items-center gap-2 text-[10px] font-semibold text-slate-600">
+            Sheet
+            <select
+              value={sheet.name}
+              onChange={(event) => setSelectedSheet(event.target.value)}
+              className="rounded border border-slate-300 px-2 py-1"
+            >
+              {workbook.sheets.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
+            </select>
+          </label>
+        ) : <span />}
+        {totalPages > 1 && (
+          <div className="flex items-center gap-1.5 text-[10px] text-slate-600">
+            <button
+              type="button"
+              disabled={currentPage <= 1}
+              onClick={() => setPage((value) => Math.max(1, value - 1))}
+              className="rounded border border-slate-300 bg-white px-2 py-1 disabled:opacity-40"
+            >
+              Trang trước
+            </button>
+            <span>{currentPage} / {totalPages}</span>
+            <button
+              type="button"
+              disabled={currentPage >= totalPages}
+              onClick={() => setPage((value) => Math.min(totalPages, value + 1))}
+              className="rounded border border-slate-300 bg-white px-2 py-1 disabled:opacity-40"
+            >
+              Trang sau
+            </button>
+          </div>
+        )}
+      </div>
       <div className="max-h-[28rem] overflow-auto rounded border border-slate-300">
         <table className="min-w-full border-collapse text-[10px]">
           <thead className="sticky top-0 z-10 bg-slate-100">
             <tr>
               <th className="sticky left-0 border border-slate-300 bg-slate-100 px-2 py-1 text-slate-500">#</th>
-              {(sheet.rows[0] ?? []).map((_, index) => (
+              {Array.from({ length: columnCount }, (_, index) => (
                 <th key={index} className="min-w-20 border border-slate-300 px-2 py-1 text-slate-500">
                   {columnName(index)}
                 </th>
@@ -178,12 +215,12 @@ function SpreadsheetPreview({ workbook, highlightText }: { workbook: WorkbookPre
             </tr>
           </thead>
           <tbody>
-            {sheet.rows.map((row, rowIndex) => (
-              <tr key={rowIndex} className="odd:bg-white even:bg-slate-50">
+            {visibleRows.map((row, rowIndex) => (
+              <tr key={startRow + rowIndex} className="odd:bg-white even:bg-slate-50">
                 <th className="sticky left-0 border border-slate-200 bg-slate-100 px-2 py-1 font-normal text-slate-500">
-                  {rowIndex + 1}
+                  {startRow + rowIndex + 1}
                 </th>
-                {(sheet.rows[0] ?? []).map((_, columnIndex) => (
+                {Array.from({ length: columnCount }, (_, columnIndex) => (
                   <td
                     key={columnIndex}
                     className={`max-w-64 border border-slate-200 px-2 py-1 align-top ${
@@ -200,12 +237,10 @@ function SpreadsheetPreview({ workbook, highlightText }: { workbook: WorkbookPre
           </tbody>
         </table>
       </div>
-      {workbook.truncated && (
-        <p className="text-[10px] text-amber-800">
-          Bảng lớn; preview đang giới hạn {workbook.row_limit} hàng và {workbook.column_limit} cột. File gốc không bị thay đổi.
-        </p>
-      )}
-      <p className="text-[10px] text-slate-500">Hiển thị nội dung ô để đối chiếu; định dạng trang tính có thể khác Excel.</p>
+      <p className="text-[10px] text-slate-500">
+        {headerRow.length > 0 ? 'Hiển thị nội dung ô để đối chiếu; ' : ''}
+        toàn bộ {totalRows} hàng × {columnCount} cột (không cắt dữ liệu). Định dạng trang tính có thể khác Excel.
+      </p>
     </div>
   );
 }
@@ -276,6 +311,9 @@ function OriginalDocumentPreview({ sessionId, document, highlightText }: Origina
   const viewportRef = useRef<HTMLDivElement>(null);
   const dragOrigin = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
   const extension = document.filename.split('.').pop()?.toLowerCase() ?? '';
+  const isTiff = extension === 'tif' || extension === 'tiff';
+  const isImage = isTiff || extension === 'png' || extension === 'jpg' || extension === 'jpeg';
+  const previewPage = isTiff ? pageNumber : 1;
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('button, select, input, a')) return;
@@ -323,21 +361,26 @@ function OriginalDocumentPreview({ sessionId, document, highlightText }: Origina
   };
 
   useEffect(() => {
+    setPageNumber(1);
+    setPageCount(0);
+  }, [document.id, extension, sessionId]);
+
+  useEffect(() => {
     const controller = new AbortController();
     let objectUrl = '';
     setPreviewUrl('');
     setWorkbook(null);
     setPreviewError('');
     setPreviewLoading(true);
-    setPageNumber(1);
-    setPageCount(0);
 
     const spreadsheet = extension === 'xls' || extension === 'xlsx';
     const url = spreadsheet
       ? api.documentSheetsUrl(sessionId, document.id)
       : extension === 'docx'
         ? api.documentFileUrl(sessionId, document.id)
-        : api.documentPreviewUrl(sessionId, document.id);
+        : isTiff
+          ? `${api.documentPreviewUrl(sessionId, document.id)}?page=${previewPage}`
+          : api.documentPreviewUrl(sessionId, document.id);
 
     fetch(url, { signal: controller.signal })
       .then(async (response) => {
@@ -350,6 +393,10 @@ function OriginalDocumentPreview({ sessionId, document, highlightText }: Origina
             // Keep the HTTP status when the server response is not JSON.
           }
           throw new Error(message);
+        }
+        if (isImage) {
+          const totalPages = Number(response.headers.get('X-Page-Count') || '0');
+          setPageCount(totalPages > 0 ? totalPages : 1);
         }
         return spreadsheet ? response.json() as Promise<WorkbookPreview> : response.blob();
       })
@@ -374,7 +421,7 @@ function OriginalDocumentPreview({ sessionId, document, highlightText }: Origina
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [document.id, extension, sessionId]);
+  }, [document.id, extension, isImage, previewPage, sessionId]);
 
   if (previewLoading) {
     return (
@@ -520,6 +567,27 @@ function OriginalDocumentPreview({ sessionId, document, highlightText }: Origina
             isDragging ? 'cursor-grabbing' : 'cursor-grab'
           }`}
         >
+          {pageCount > 1 && (
+            <div className="mb-2 flex items-center justify-center gap-2">
+              <button
+                type="button"
+                disabled={pageNumber <= 1}
+                onClick={() => setPageNumber((current) => current - 1)}
+                className="rounded border border-slate-300 bg-white px-2 py-1 text-[10px] disabled:opacity-40"
+              >
+                Trang trước
+              </button>
+              <span className="text-[10px] text-slate-600">{pageNumber} / {pageCount}</span>
+              <button
+                type="button"
+                disabled={pageNumber >= pageCount}
+                onClick={() => setPageNumber((current) => current + 1)}
+                className="rounded border border-slate-300 bg-white px-2 py-1 text-[10px] disabled:opacity-40"
+              >
+                Trang sau
+              </button>
+            </div>
+          )}
           <img
             src={previewUrl}
             alt={`Preview ${document.filename}`}

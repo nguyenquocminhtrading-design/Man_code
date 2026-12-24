@@ -1,7 +1,9 @@
 """Offline Excel (.xls / .xlsx) parser for Contract, Invoice-PL, BBD, and Shelf Life."""
+
 from __future__ import annotations
 
 import re
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +11,22 @@ import openpyxl
 import xlrd
 
 from .models import empty_extracted
+
+
+_MONTHS = {
+    "JAN": 1,
+    "FEB": 2,
+    "MAR": 3,
+    "APR": 4,
+    "MAY": 5,
+    "JUN": 6,
+    "JUL": 7,
+    "AUG": 8,
+    "SEP": 9,
+    "OCT": 10,
+    "NOV": 11,
+    "DEC": 12,
+}
 
 
 def _to_float(val: Any) -> float | None:
@@ -19,6 +37,94 @@ def _to_float(val: Any) -> float | None:
     s = str(val).strip().replace(",", "")
     m = re.search(r"-?\d+(?:\.\d+)?", s)
     return float(m.group(0)) if m else None
+
+
+def _strict_number(val: Any) -> float | None:
+    """Parse only genuine numeric cells; ignore sentences like '2946 CTNS ...'."""
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        return float(val)
+    s = str(val).strip()
+    if not re.fullmatch(r"\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?", s):
+        return None
+    return float(s.replace(",", ""))
+
+
+def _clean_po_number(token: str) -> str:
+    value = token.strip().strip(".,;:|& ")
+    value = re.sub(r"\.0+$", "", value)
+    return value
+
+
+def _extract_po_numbers(value: Any) -> list[str]:
+    text = str(value or "")
+    found: list[str] = []
+    pattern = re.compile(
+        r"(?:P\.?\s*O\.?\s*(?:#|NO\.?|NUMBER)?|PO#|P\.O\.#)"
+        r"\s*(?:[:#|]\s*)*([0-9][0-9&,\-.\s|]*)",
+        re.I,
+    )
+    for match in pattern.finditer(text):
+        for token in re.findall(r"\d{5,}", match.group(1)):
+            cleaned = _clean_po_number(token)
+            if cleaned and cleaned not in found:
+                found.append(cleaned)
+    return found
+
+
+def _next_cell_value(cell: str, cells: list[str], index: int) -> str:
+    if ":" in cell:
+        inline = cell.split(":", 1)[1].strip()
+        if inline:
+            return inline
+    for candidate in cells[index + 1 :]:
+        if candidate:
+            return candidate
+    return ""
+
+
+def _to_iso_date(value: Any) -> str:
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if 20000 <= float(value) <= 80000:
+            return (date(1899, 12, 30) + timedelta(days=float(value))).isoformat()
+        return ""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if re.fullmatch(r"\d+(?:\.\d+)?", text):
+        serial = float(text)
+        if 20000 <= serial <= 80000:
+            return (date(1899, 12, 30) + timedelta(days=serial)).isoformat()
+        return ""
+    m = re.search(r"(\d{4})[/-](\d{1,2})[/-](\d{1,2})", text)
+    if m:
+        year, month, day = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if 1 <= month <= 12 and 1 <= day <= 31:
+            return f"{year:04d}-{month:02d}-{day:02d}"
+    m = re.search(r"(\d{1,2})[\s/-]+([A-Za-z]{3})[A-Za-z]*\.?[\s,/-]+(\d{2,4})", text)
+    if m:
+        month = _MONTHS.get(m.group(2).upper())
+        year = int(m.group(3))
+        if year < 100:
+            year += 2000
+        day = int(m.group(1))
+        if month and 1 <= day <= 31:
+            return f"{year:04d}-{month:02d}-{day:02d}"
+    m = re.search(r"([A-Za-z]{3})[A-Za-z]*\.?\s+(\d{1,2}),?\s+(\d{2,4})", text)
+    if m:
+        month = _MONTHS.get(m.group(1).upper())
+        year = int(m.group(3))
+        if year < 100:
+            year += 2000
+        day = int(m.group(2))
+        if month and 1 <= day <= 31:
+            return f"{year:04d}-{month:02d}-{day:02d}"
+    return ""
 
 
 def _find_column(row: list[Any], pattern: str) -> int | None:
@@ -75,59 +181,85 @@ def _read_xlsx_sheets(path: Path) -> dict[str, list[list[Any]]]:
     out: dict[str, list[list[Any]]] = {}
     for name in wb.sheetnames:
         ws = wb[name]
-        rows = [[ws.cell(r, c).value for c in range(1, ws.max_column + 1)] for r in range(1, ws.max_row + 1)]
+        rows = [
+            [ws.cell(r, c).value for c in range(1, ws.max_column + 1)]
+            for r in range(1, ws.max_row + 1)
+        ]
         out[name] = rows
     return out
 
 
-def read_excel_preview(path: Path, row_limit: int = 1500, column_limit: int = 80) -> dict[str, Any]:
-    """Read a bounded, local-only workbook preview, including legacy XLS files."""
+def _trim_empty_preview_edges(rows: list[list[Any]]) -> list[list[Any]]:
+    while rows and all(value in (None, "") for value in rows[-1]):
+        rows.pop()
+    width = 0
+    for row in rows:
+        last = len(row)
+        while last > 0 and row[last - 1] in (None, ""):
+            last -= 1
+        width = max(width, last)
+    return [row[:width] for row in rows]
+
+
+def read_excel_preview(path: Path) -> dict[str, Any]:
+    """Read the full local-only workbook preview, including legacy XLS files."""
     sheets: list[dict[str, Any]] = []
-    truncated = False
 
     if path.suffix.lower() == ".xls":
         workbook = xlrd.open_workbook(str(path), on_demand=True)
         try:
             for sheet in workbook.sheets():
-                row_count = min(sheet.nrows, row_limit)
-                column_count = min(sheet.ncols, column_limit)
                 rows = [
-                    [sheet.cell_value(row_index, col_index) for col_index in range(column_count)]
-                    for row_index in range(row_count)
+                    [
+                        sheet.cell_value(row_index, col_index)
+                        for col_index in range(sheet.ncols)
+                    ]
+                    for row_index in range(sheet.nrows)
                 ]
-                sheets.append({"name": sheet.name, "rows": rows})
-                truncated = truncated or sheet.nrows > row_limit or sheet.ncols > column_limit
+                sheets.append(
+                    {"name": sheet.name, "rows": _trim_empty_preview_edges(rows)}
+                )
         finally:
             workbook.release_resources()
-        return {"sheets": sheets, "truncated": truncated, "row_limit": row_limit, "column_limit": column_limit}
+        return {
+            "sheets": sheets,
+            "truncated": False,
+            "row_limit": None,
+            "column_limit": None,
+        }
 
     workbook = openpyxl.load_workbook(str(path), data_only=True, read_only=True)
     try:
         for sheet in workbook.worksheets:
-            actual_rows = sheet.max_row or 0
-            actual_columns = sheet.max_column or 0
-            row_count = min(actual_rows, row_limit)
-            column_count = min(actual_columns, column_limit)
-            rows = [
-                [cell.value for cell in row]
-                for row in sheet.iter_rows(
-                    min_row=1,
-                    max_row=row_count,
-                    min_col=1,
-                    max_col=column_count,
-                )
-            ] if row_count and column_count else []
-            sheets.append({"name": sheet.title, "rows": rows})
-            truncated = truncated or actual_rows > row_limit or actual_columns > column_limit
+            rows = [list(row) for row in sheet.iter_rows(values_only=True)]
+            sheets.append(
+                {"name": sheet.title, "rows": _trim_empty_preview_edges(rows)}
+            )
     finally:
         workbook.close()
-    return {"sheets": sheets, "truncated": truncated, "row_limit": row_limit, "column_limit": column_limit}
+    return {
+        "sheets": sheets,
+        "truncated": False,
+        "row_limit": None,
+        "column_limit": None,
+    }
 
 
-def _parse_generic_trade_workbook(sheets: dict[str, list[list[Any]]], data: dict[str, Any]) -> None:
+def _parse_generic_trade_workbook(
+    sheets: dict[str, list[list[Any]]], data: dict[str, Any]
+) -> None:
     """Extract trade fields from Dollarama / Dan-D Food / Loblaw Contract, PKL, and P Inv workbooks."""
     preferred_order = [
-        "Invoice TP", "Invoice  ", "Inv", "Pack-Inv", "plist", "Plist", "CONTRACT", "Contract", "BK-HD", "BK-HD "
+        "Invoice TP",
+        "Invoice  ",
+        "Inv",
+        "Pack-Inv",
+        "plist",
+        "Plist",
+        "CONTRACT",
+        "Contract",
+        "BK-HD",
+        "BK-HD ",
     ]
     ordered_sheets = [sheets[s] for s in preferred_order if s in sheets]
     for sname, rows in sheets.items():
@@ -140,9 +272,14 @@ def _parse_generic_trade_workbook(sheets: dict[str, list[list[Any]]], data: dict
             if not cells:
                 continue
             joined = " | ".join(cells)
+            for po_value in _extract_po_numbers(joined):
+                if po_value not in data["po_numbers"]:
+                    data["po_numbers"].append(po_value)
 
             if not data["invoice_no"]:
-                m_inv = re.search(r"\b(?:No\.\s*)?(EX\d{4}-\d+(?:/MP\d+)?)\b", joined, re.I)
+                m_inv = re.search(
+                    r"\b(?:No\.\s*)?(EX\d{4}-\d+(?:/MP\d+)?)\b", joined, re.I
+                )
                 if m_inv:
                     data["invoice_no"] = m_inv.group(1).upper()
 
@@ -153,18 +290,47 @@ def _parse_generic_trade_workbook(sheets: dict[str, list[list[Any]]], data: dict
 
             for idx, c in enumerate(cells):
                 cu = c.upper()
-                if cu in ("P.O.#", "P.O#", "PO#", "PO NO", "PO NO.") and idx + 1 < len(cells):
-                    po_val = cells[idx + 1]
-                    if po_val and po_val not in data["po_numbers"] and re.search(r"\d{4,}", po_val):
+                if cu in ("P.O.#", "P.O#", "PO#", "PO NO", "PO NO.") and idx + 1 < len(
+                    cells
+                ):
+                    po_val = _clean_po_number(cells[idx + 1])
+                    if (
+                        po_val
+                        and po_val not in data["po_numbers"]
+                        and re.search(r"\d{4,}", po_val)
+                    ):
                         data["po_numbers"].append(po_val)
-                if any(k in cu for k in ("SHIPPER", "BENIFICIARY", "BENEFICIARY", "SELLER")) and not data["seller_name"]:
+                if "APPLICANT" in cu and not data["applicant"]:
+                    applicant = _next_cell_value(c, cells, idx)
+                    if applicant:
+                        data["applicant"] = applicant
+                if (
+                    any(
+                        k in cu
+                        for k in ("SHIPPER", "BENIFICIARY", "BENEFICIARY", "SELLER")
+                    )
+                    and not data["seller_name"]
+                ):
                     for candidate in cells[idx + 1 :]:
                         if "DAN ON" in candidate.upper():
                             data["seller_name"] = candidate
                             break
-                if any(k in cu for k in ("APPLICANT", "CONSIGNEE", "BUYER")) and not data["buyer_name"]:
+                if (
+                    any(k in cu for k in ("APPLICANT", "CONSIGNEE", "BUYER"))
+                    and not data["buyer_name"]
+                ):
                     for candidate in cells[idx + 1 :]:
-                        if any(k in candidate.upper() for k in ("DOLLARAMA", "DAN-D", "LONDON DRUGS", "LOBLAW", "SAM")):
+                        if any(
+                            k in candidate.upper()
+                            for k in (
+                                "DOLLARAMA",
+                                "DAN-D",
+                                "LONDON DRUGS",
+                                "LONDON DRUG",
+                                "LOBLAW",
+                                "SAM",
+                            )
+                        ):
                             data["buyer_name"] = candidate
                             break
                 if "CONSIGNEE" in cu and not data["consignee"]:
@@ -172,37 +338,99 @@ def _parse_generic_trade_workbook(sheets: dict[str, list[list[Any]]], data: dict
                         if len(candidate) > 3:
                             data["consignee"] = candidate
                             break
-                if ("MEANS OF TRANSPORT" in cu or "MEAN OF TRANSPORT" in cu) and not data["vessel_name"] and idx + 1 < len(cells):
-                    data["vessel_name"] = cells[idx + 1].lstrip(": ").strip()
-                if cu in ("FROM", "FROM:") and not data["port_of_loading"] and idx + 1 < len(cells):
+                if "MEANS OF TRANSPORT" in cu or "MEAN OF TRANSPORT" in cu:
+                    transport = _next_cell_value(c, cells, idx).lstrip(": ").strip()
+                    if transport:
+                        data["means_of_transport"] = transport
+                        if not data["vessel_name"]:
+                            data["vessel_name"] = transport
+                if cu in ("VESSEL:", "VESSEL") or cu.startswith("VESSEL:"):
+                    vessel = _next_cell_value(c, cells, idx).strip()
+                    if vessel and not data["vessel_name"]:
+                        data["vessel_name"] = vessel
+                    if vessel and not data["means_of_transport"]:
+                        data["means_of_transport"] = vessel
+                if re.search(r"\bETD\b", cu) and not data["etd"]:
+                    etd_date = _to_iso_date(_next_cell_value(c, cells, idx))
+                    if etd_date:
+                        data["etd"] = etd_date
+                if (
+                    cu in ("FROM", "FROM:")
+                    and not data["port_of_loading"]
+                    and idx + 1 < len(cells)
+                ):
                     data["port_of_loading"] = cells[idx + 1].lstrip(": ").strip()
-                if cu in ("TO", "TO:") and not data["port_of_discharge"] and idx + 1 < len(cells):
+                if (
+                    cu in ("TO", "TO:")
+                    and not data["port_of_discharge"]
+                    and idx + 1 < len(cells)
+                ):
                     val = cells[idx + 1].lstrip(": ").strip()
                     data["port_of_discharge"] = val
                     data["destination"] = val
-                if "CONTAINER/SEAL" in cu and idx + 1 < len(cells):
-                    m_cs = re.search(r"\b([A-Z]{4}\d{7})\s*/\s*([A-Z0-9\-]{5,20})", cells[idx + 1], re.I)
+                if (
+                    "CONTAINER/SEAL" in cu or "CONTAINER NO" in cu or "CNTR" in cu
+                ) and idx + 1 < len(cells):
+                    m_cs = re.search(
+                        r"\b([A-Z]{4}\d{7})\s*(?:/|\s+)\s*([A-Z0-9][A-Z0-9\-]{4,19})\b",
+                        cells[idx + 1],
+                        re.I,
+                    )
                     if m_cs:
                         data["container_no"] = m_cs.group(1).upper()
                         data["seal_no"] = m_cs.group(2).upper()
+            m_pair_any = re.search(
+                r"\b([A-Z]{4}\d{7})\s*/\s*([A-Z0-9][A-Z0-9\-]{4,19})\b",
+                joined,
+                re.I,
+            )
+            if m_pair_any:
+                data["container_no"] = m_pair_any.group(1).upper()
+                data["seal_no"] = m_pair_any.group(2).upper()
 
         # Find tabular totals / lines
         header_idx = next(
             (
-                i for i, row in enumerate(rows)
-                if _find_column(row, r"Quantity|Qty\s*\(cs\)") is not None
-                and (_find_column(row, r"Description") is not None or _find_column(row, r"Amount|N\.W\.|Net weight") is not None)
+                i
+                for i, row in enumerate(rows)
+                if _find_column(row, r"Quantity|Qty\s*\(cs\)|Number\s+of\s+case")
+                is not None
+                and (
+                    _find_column(row, r"Description") is not None
+                    or _find_column(row, r"Amount|N\.W\.|Net weight") is not None
+                )
             ),
             None,
         )
         if header_idx is not None:
             header = rows[header_idx]
-            qty_col = _find_column(header, r"Quantity|Qty\s*\(cs\)")
+            header_rows = [
+                rows[i] for i in range(header_idx, min(header_idx + 4, len(rows)))
+            ]
+
+            def _find_header_col(pattern: str) -> int | None:
+                for header_row in header_rows:
+                    index = _find_column(header_row, pattern)
+                    if index is not None:
+                        return index
+                return None
+
+            qty_col = _find_column(header, r"Quantity|Qty\s*\(cs\)|Number\s+of\s+case")
             desc_col = _find_column(header, r"Description")
-            price_col = _find_column(header, r"Unit\s*Price|USD/Case|Price")
-            amt_col = _find_column(header, r"Total\s*Amount|Amount")
-            nw_col = _find_column(header, r"Net\s*weight|N\.W\.")
-            gw_col = _find_column(header, r"Gross\s*weight|G\.W\.")
+            price_col = _find_header_col(
+                r"Unit\s*Price|USD\s*/?\s*Case|USD\s*/?\s*Each|USD\s*/?\s*Piece"
+            )
+            amt_col = _find_header_col(r"Total\s*Amount|^Amount$|^USD$")
+            if amt_col is not None and price_col is not None and amt_col == price_col:
+                for header_row in header_rows:
+                    for c_idx in range(price_col + 1, len(header_row)):
+                        if str(header_row[c_idx] or "").strip().upper() == "USD":
+                            amt_col = c_idx
+                            break
+                    if amt_col != price_col:
+                        break
+            nw_col = _find_header_col(r"Net\.?\s*W|Net\s*weight|N\.W\.")
+            gw_col = _find_header_col(r"Gross\.?\s*W|Gross\s*weight|G\.W\.")
             po_col = _find_column(header, r"P\.?O\.?#?")
 
             qty_sum = 0.0
@@ -214,46 +442,68 @@ def _parse_generic_trade_workbook(sheets: dict[str, list[list[Any]]], data: dict
                 row_txt = " ".join(str(v or "") for v in row).upper()
                 if "TOTAL" in row_txt:
                     if qty_col is not None and qty_col < len(row):
-                        t_q = _to_float(row[qty_col])
+                        t_q = _strict_number(row[qty_col])
                         if t_q:
                             qty_sum = t_q
                     if amt_col is not None and amt_col < len(row):
-                        t_a = _to_float(row[amt_col])
+                        t_a = _strict_number(row[amt_col])
                         if t_a:
                             amt_sum = t_a
                     if nw_col is not None and nw_col < len(row):
-                        t_n = _to_float(row[nw_col])
+                        t_n = _strict_number(row[nw_col])
                         if t_n:
                             nw_sum = t_n
                     if gw_col is not None and gw_col < len(row):
-                        t_g = _to_float(row[gw_col])
+                        t_g = _strict_number(row[gw_col])
                         if t_g:
                             gw_sum = t_g
                     break
-                q_val = _to_float(row[qty_col]) if qty_col is not None and qty_col < len(row) else None
+                if desc_col is not None and desc_col < len(row):
+                    row_desc = ""
+                    for c_idx in range(desc_col, min(len(row), desc_col + 3)):
+                        candidate = str(row[c_idx] or "").strip()
+                        if (
+                            len(candidate) > 4
+                            and not re.match(r"^\d[\w./-]*$", candidate)
+                            and any(ch.islower() for ch in candidate)
+                        ):
+                            row_desc = candidate
+                            break
+                    if not row_desc:
+                        continue
+                else:
+                    row_desc = ""
+                q_val = (
+                    _strict_number(row[qty_col])
+                    if qty_col is not None and qty_col < len(row)
+                    else None
+                )
                 if q_val is None or q_val <= 0:
                     continue
                 qty_sum += q_val
                 if amt_col is not None and amt_col < len(row):
-                    a_val = _to_float(row[amt_col])
+                    a_val = _strict_number(row[amt_col])
                     if a_val:
                         amt_sum += a_val
                 if nw_col is not None and nw_col < len(row):
-                    n_val = _to_float(row[nw_col])
+                    n_val = _strict_number(row[nw_col])
                     if n_val:
                         nw_sum += n_val
                 if gw_col is not None and gw_col < len(row):
-                    g_val = _to_float(row[gw_col])
+                    g_val = _strict_number(row[gw_col])
                     if g_val:
                         gw_sum += g_val
-                if price_col is not None and price_col < len(row) and data["unit_price"] is None:
-                    data["unit_price"] = _to_float(row[price_col])
-                if desc_col is not None and desc_col < len(row) and row[desc_col]:
-                    d_str = str(row[desc_col]).strip()
-                    if len(d_str) > 4 and d_str not in names:
-                        names.append(d_str)
+                if (
+                    price_col is not None
+                    and price_col < len(row)
+                    and data["unit_price"] is None
+                ):
+                    data["unit_price"] = _strict_number(row[price_col])
+                if row_desc:
+                    if row_desc not in names:
+                        names.append(row_desc)
                 if po_col is not None and po_col < len(row) and row[po_col]:
-                    p_str = str(row[po_col]).strip()
+                    p_str = _clean_po_number(str(row[po_col]))
                     if re.search(r"\d{5,}", p_str) and p_str not in data["po_numbers"]:
                         data["po_numbers"].append(p_str)
 
@@ -268,7 +518,7 @@ def _parse_generic_trade_workbook(sheets: dict[str, list[list[Any]]], data: dict
             if names and not data["commodity_name"]:
                 data["commodity_name"] = "; ".join(names)
 
-    if data["po_numbers"] and not data["po_no"]:
+    if data["po_numbers"]:
         data["po_no"] = "; ".join(data["po_numbers"])
     if not data["contract_no"] and data["invoice_no"]:
         data["contract_no"] = data["invoice_no"]
@@ -282,7 +532,9 @@ def _parse_lot_code_list(rows: list[list[Any]], data: dict[str, Any]) -> None:
     lots: list[str] = list(data.get("lot_numbers") or [])
     qty_sum = 0.0
     for row in rows:
-        joined = " | ".join(str(v).strip() for v in row if v is not None and str(v).strip())
+        joined = " | ".join(
+            str(v).strip() for v in row if v is not None and str(v).strip()
+        )
         if not joined:
             continue
         m_inv = re.search(r"\b(EX\d{4}-\d+(?:/MP\d+)?)\b", joined, re.I)
@@ -313,7 +565,11 @@ def parse_excel_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str
     """Return (extracted_dict, parse_status, raw_preview)."""
     data = empty_extracted()
     try:
-        sheets = _read_xls_sheets(path) if path.suffix.lower() == ".xls" else _read_xlsx_sheets(path)
+        sheets = (
+            _read_xls_sheets(path)
+            if path.suffix.lower() == ".xls"
+            else _read_xlsx_sheets(path)
+        )
     except Exception as exc:
         data["parse_warnings"].append(f"Lỗi đọc Excel: {exc}")
         return data, "PARSE_ERROR", ""
@@ -330,7 +586,9 @@ def parse_excel_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str
     if "Pack-Inv 1" in sheets or "CHECK LIST" in sheets:
         pack_sheet = sheets.get("Pack-Inv 1") or next(iter(sheets.values()))
         for r_idx, row in enumerate(pack_sheet, start=1):
-            joined = " ".join(str(v).strip() for v in row if v is not None and str(v).strip())
+            joined = " ".join(
+                str(v).strip() for v in row if v is not None and str(v).strip()
+            )
             if not joined:
                 continue
             if r_idx == 5 and not data["invoice_date"]:
@@ -356,7 +614,9 @@ def parse_excel_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str
             if "Contract No" in joined:
                 for i, cell in enumerate(row):
                     cs = str(cell or "").strip()
-                    if "IPO" in cs.upper() or (i > 0 and "Contract No" in str(row[i - 1] or "") and cs):
+                    if "IPO" in cs.upper() or (
+                        i > 0 and "Contract No" in str(row[i - 1] or "") and cs
+                    ):
                         if "DATE" not in cs.upper():
                             data["contract_no"] = cs
                             data["po_no"] = cs
@@ -385,7 +645,8 @@ def parse_excel_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str
 
         header_idx = next(
             (
-                i for i, row in enumerate(pack_sheet)
+                i
+                for i, row in enumerate(pack_sheet)
                 if _find_column(row, r"Number of bags|Quantity")
                 and _find_column(row, r"Unit Price")
                 and _find_column(row, r"Total Amount")
@@ -398,13 +659,31 @@ def parse_excel_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str
             price_col = _find_column(header, r"Unit Price")
             total_col = _find_column(header, r"Total Amount")
             net_col = gross_col = None
-            for subheader in pack_sheet[header_idx + 1 : min(header_idx + 4, len(pack_sheet))]:
-                net_col = net_col if net_col is not None else _find_column(subheader, r"Net\.?\s*W")
-                gross_col = gross_col if gross_col is not None else _find_column(subheader, r"Gross\.?\s*W")
+            for subheader in pack_sheet[
+                header_idx + 1 : min(header_idx + 4, len(pack_sheet))
+            ]:
+                net_col = (
+                    net_col
+                    if net_col is not None
+                    else _find_column(subheader, r"Net\.?\s*W")
+                )
+                gross_col = (
+                    gross_col
+                    if gross_col is not None
+                    else _find_column(subheader, r"Gross\.?\s*W")
+                )
 
             for row in pack_sheet[header_idx + 1 :]:
-                quantity = _to_float(row[quantity_col]) if quantity_col is not None and quantity_col < len(row) else None
-                total = _to_float(row[total_col]) if total_col is not None and total_col < len(row) else None
+                quantity = (
+                    _to_float(row[quantity_col])
+                    if quantity_col is not None and quantity_col < len(row)
+                    else None
+                )
+                total = (
+                    _to_float(row[total_col])
+                    if total_col is not None and total_col < len(row)
+                    else None
+                )
                 if quantity is None or total is None:
                     continue
                 data["quantity_cases"] = quantity
@@ -415,10 +694,14 @@ def parse_excel_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str
                 )
                 data["total_amount"] = total
                 data["net_weight_kg"] = (
-                    _to_float(row[net_col]) if net_col is not None and net_col < len(row) else None
+                    _to_float(row[net_col])
+                    if net_col is not None and net_col < len(row)
+                    else None
                 )
                 data["gross_weight_kg"] = (
-                    _to_float(row[gross_col]) if gross_col is not None and gross_col < len(row) else None
+                    _to_float(row[gross_col])
+                    if gross_col is not None and gross_col < len(row)
+                    else None
                 )
                 product_names = [
                     str(cell).strip()
@@ -437,21 +720,38 @@ def parse_excel_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str
     # TKX sheet: "Ngày phát hành" is the commercial invoice issue date.
     tkx_sheet = sheets.get("TKX") or []
     for row in tkx_sheet:
-        joined = " ".join(str(v).strip() for v in row if v is not None and str(v).strip())
+        joined = " ".join(
+            str(v).strip() for v in row if v is not None and str(v).strip()
+        )
         if re.search(r"ngày\s*phát\s*hành", joined, re.I):
             data["invoice_date"] = _date_from_day_month_year(joined)
             if data["invoice_date"]:
                 break
 
-    if not data["invoice_no"] and ("Pack-Inv" in sheets or "Plist" in sheets or "plist" in sheets or "Inv" in sheets or "Invoice TP" in sheets or "Invoice  " in sheets or "CONTRACT" in sheets or "Contract" in sheets):
+    if not data["invoice_no"] and (
+        "Pack-Inv" in sheets
+        or "Plist" in sheets
+        or "plist" in sheets
+        or "Inv" in sheets
+        or "Invoice TP" in sheets
+        or "Invoice  " in sheets
+        or "CONTRACT" in sheets
+        or "Contract" in sheets
+    ):
         _parse_generic_trade_workbook(sheets, data)
 
     # Parse BBD.xlsx and Shelf life.xlsx (CO list theo lot).
-    if "Sheet4" in sheets or "Shelf Life List" in sheets or "LOT CODE LIST" in sheets or doc_type == "co_lot_list":
+    if (
+        "Sheet4" in sheets
+        or "Shelf Life List" in sheets
+        or "LOT CODE LIST" in sheets
+        or doc_type == "co_lot_list"
+    ):
         for sname, rows in sheets.items():
             header_row_idx = next(
                 (
-                    i for i, row in enumerate(rows)
+                    i
+                    for i, row in enumerate(rows)
                     if _find_column(row, r"Manufacture Date|Product Date")
                     and _find_column(row, r"Best Before Date")
                 ),
@@ -465,7 +765,9 @@ def parse_excel_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str
             description_col = _find_column(header, r"Description of Goods|Description")
 
             for r_idx, row in enumerate(rows, start=1):
-                joined = " | ".join(str(v).strip() for v in row if v is not None and str(v).strip())
+                joined = " | ".join(
+                    str(v).strip() for v in row if v is not None and str(v).strip()
+                )
                 if not joined:
                     continue
                 if "PO#:" in joined:
@@ -478,16 +780,22 @@ def parse_excel_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str
                     data["buyer_name"] = joined.split("Buyer:", 1)[1].strip()
                 if header_row_idx is not None and r_idx - 1 > header_row_idx:
                     if manufacture_col is not None and not data["manufacture_date"]:
-                        data["manufacture_date"] = _date_from_columns(row, manufacture_col) or _date_from_value(
+                        data["manufacture_date"] = _date_from_columns(
+                            row, manufacture_col
+                        ) or _date_from_value(
                             row[manufacture_col] if manufacture_col < len(row) else ""
                         )
                     if best_before_col is not None and not data["best_before_date"]:
-                        data["best_before_date"] = _date_from_columns(row, best_before_col) or _date_from_value(
+                        data["best_before_date"] = _date_from_columns(
+                            row, best_before_col
+                        ) or _date_from_value(
                             row[best_before_col] if best_before_col < len(row) else ""
                         )
                     if lot_col is not None and lot_col < len(row) and row[lot_col]:
                         lot = str(row[lot_col]).strip()
-                        data["lot_numbers"] = list(dict.fromkeys([*data["lot_numbers"], lot]))
+                        data["lot_numbers"] = list(
+                            dict.fromkeys([*data["lot_numbers"], lot])
+                        )
                     if (
                         description_col is not None
                         and description_col < len(row)
@@ -513,23 +821,40 @@ def parse_excel_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str
                         if m_container:
                             data["container_no"] = m_container.group(0).upper()
                         if re.search(r"^Vessel$", cs, re.I):
-                            data["vessel_name"] = str(row[row.index(cell) + 1] or "").strip()
+                            data["vessel_name"] = str(
+                                row[row.index(cell) + 1] or ""
+                            ).strip()
                         if re.search(r"^ETD:?$", cs, re.I):
-                            data["departure_date"] = str(row[row.index(cell) + 1] or "").strip()
+                            data["departure_date"] = str(
+                                row[row.index(cell) + 1] or ""
+                            ).strip()
 
     if "LOT CODE LIST" in sheets and doc_type == "co_lot_list":
         _parse_lot_code_list(sheets["LOT CODE LIST"], data)
 
     expected_fields = {
-        "excel_inv_pl": ("contract_no", "invoice_no", "quantity_cases", "unit_price", "total_amount", "commodity_name"),
-        "co_lot_list": ("manufacture_date", "best_before_date", "lot_numbers", "quantity_cases"),
+        "excel_inv_pl": (
+            "contract_no",
+            "invoice_no",
+            "quantity_cases",
+            "unit_price",
+            "total_amount",
+            "commodity_name",
+        ),
+        "co_lot_list": (
+            "manufacture_date",
+            "best_before_date",
+            "lot_numbers",
+            "quantity_cases",
+        ),
     }.get(doc_type, ())
     if doc_type == "contract_word":
         expected_fields = ("contract_no", "seller_name", "buyer_name")
     missing_fields = [key for key in expected_fields if not data.get(key)]
     if missing_fields:
         data["parse_warnings"].append(
-            "Workbook đọc được nhưng chưa trích xuất đủ trường: " + ", ".join(missing_fields)
+            "Workbook đọc được nhưng chưa trích xuất đủ trường: "
+            + ", ".join(missing_fields)
         )
         return data, "PARSE_PARTIAL", "\n".join(preview_lines[:60])
     return data, "OK", "\n".join(preview_lines[:60])

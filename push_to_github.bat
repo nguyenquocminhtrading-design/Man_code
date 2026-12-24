@@ -17,12 +17,24 @@ if errorlevel 1 (
         )
     )
 )
+if exist "%ProgramFiles%\Git\cmd\git-lfs.exe" set "PATH=%ProgramFiles%\Git\cmd;%PATH%"
 where git >nul 2>&1
 if errorlevel 1 (
     echo ERROR: Khong tim thay Git. Hay cai Git hoac GitHub Desktop roi thu lai.
     goto :error
 )
 
+where git-lfs >nul 2>&1
+if errorlevel 1 (
+    if exist "%LOCALAPPDATA%\GitHubDesktop" (
+        for /d %%D in ("%LOCALAPPDATA%\GitHubDesktop\app-*") do (
+            if exist "%%D\resources\app\git\cmd\git-lfs.exe" set "PATH=%%D\resources\app\git\cmd;%PATH%"
+            if exist "%%D\resources\app\git\mingw64\bin\git-lfs.exe" set "PATH=%%D\resources\app\git\mingw64\bin;%PATH%"
+            if exist "%%D\resources\app\git\ucrt64\bin\git-lfs.exe" set "PATH=%%D\resources\app\git\ucrt64\bin;%PATH%"
+            if exist "%%D\resources\app\git\ucrt64\libexec\git-core\git-lfs.exe" set "PATH=%%D\resources\app\git\ucrt64\libexec\git-core;%PATH%"
+        )
+    )
+)
 git lfs version >nul 2>&1
 if errorlevel 1 (
     echo ERROR: Git LFS chua duoc cai dat. Cai Git LFS roi chay lai file nay.
@@ -33,7 +45,7 @@ if not exist ".git" (
     git init
     if errorlevel 1 goto :error
 )
-git lfs install
+git lfs install --local --force
 if errorlevel 1 goto :error
 
 if not exist ".gitattributes" (

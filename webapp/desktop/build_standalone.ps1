@@ -73,6 +73,17 @@ Copy-Item -LiteralPath (Join-Path $TessdataSource "eng.traineddata") -Destinatio
 
 $OutputDir = Join-Path $AppRoot "release"
 New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
+$ExcludedModules = @(
+    "pandas", "torch", "torchvision", "torchaudio", "tensorflow", "keras", "scipy", "sklearn", "skimage",
+    "matplotlib", "cv2", "gradio", "transformers", "datasets", "spacy", "thinc", "numba", "llvmlite",
+    "pyarrow", "h5py", "soundfile", "librosa", "pydub", "moviepy", "imageio", "imageio_ffmpeg",
+    "plotly", "kaleido", "statsmodels", "sympy", "xarray", "rdflib", "altair", "narwhals", "timm",
+    "onnxruntime", "jax", "google", "grpc", "httplib2", "pygame", "OpenGL", "IPython", "jupyter",
+    "pytest", "jedi", "parso", "sphinx", "docutils", "babel", "lightning", "hydra", "tensorboard",
+    "nbformat", "numexpr", "bottleneck", "sqlalchemy", "pymysql", "polars", "dask", "tables", "pywt",
+    "networkx", "huggingface_hub", "tokenizers", "sentencepiece", "tiktoken", "accelerate",
+    "diffusers", "xgboost", "lightgbm", "catboost"
+)
 $PyInstallerArgs = @(
     "-m", "PyInstaller",
     "--noconfirm",
@@ -90,9 +101,12 @@ $PyInstallerArgs = @(
     "--collect-all", "webview",
     "--collect-all", "pythonnet",
     "--hidden-import", "webview.platforms.edgechromium",
-    "--hidden-import", "clr",
-    (Join-Path $BackendDir "standalone_launcher.py")
+    "--hidden-import", "clr"
 )
+foreach ($module in $ExcludedModules) {
+    $PyInstallerArgs += @("--exclude-module", $module)
+}
+$PyInstallerArgs += @((Join-Path $BackendDir "standalone_launcher.py"))
 
 Write-Host "Packaging the standalone PyWebView executable..." -ForegroundColor Cyan
 Push-Location $BackendDir

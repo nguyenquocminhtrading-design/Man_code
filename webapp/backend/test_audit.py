@@ -1,12 +1,15 @@
 ﻿"""Backend integration tests for DOF Export Document Audit."""
+
 from io import BytesIO
 
 import openpyxl
+import pytest
 from docx import Document
 from PIL import Image
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from audit_engine import _check_fuzzy, run_phase
+from audit_engine import _check_fuzzy, _check_group, run_phase
 from parsers import docx_parser, guess_doc_type, ocr, pdf_parser
 from parsers.models import empty_extracted
 from parsers.ocr import OCRUnavailableError
@@ -59,7 +62,10 @@ def test_phase_four_uses_shelf_life_instead_of_bbd() -> None:
                 },
                 {
                     "filename": "Shelf life.xlsx",
-                    "extracted": {"manufacture_date": "2026-12-12", "quantity_cases": 3276},
+                    "extracted": {
+                        "manufacture_date": "2026-12-12",
+                        "quantity_cases": 3276,
+                    },
                 },
             ],
         },
@@ -79,7 +85,9 @@ def test_phase_four_uses_shelf_life_instead_of_bbd() -> None:
 def test_commercial_invoice_uses_labelled_date_number_container_and_seal() -> None:
     assert pdf_parser._normalize_invoice_date("Date: 14 DEC 2026") == "2026-12-14"
     assert pdf_parser._normalize_invoice_date("Date: DEC 14, 2026") == "2026-12-14"
-    assert pdf_parser._normalize_invoice_date("Invoice Date: 14/DEC/2026") == "2026-12-14"
+    assert (
+        pdf_parser._normalize_invoice_date("Invoice Date: 14/DEC/2026") == "2026-12-14"
+    )
     assert pdf_parser._normalize_invoice_date("Date: DEC/14/2026") == "2026-12-14"
     data = empty_extracted()
     pdf_parser._parse_commercial_invoice(
@@ -133,10 +141,15 @@ def test_scanned_image_reports_missing_local_ocr_engine(tmp_path, monkeypatch) -
         raise OCRUnavailableError("Tesseract OCR chưa được cài.")
 
     monkeypatch.setattr(pdf_parser, "ocr_image", missing_engine)
-    extracted, status, _ = pdf_parser.parse_image_document("commercial_invoice", image_path)
+    extracted, status, _ = pdf_parser.parse_image_document(
+        "commercial_invoice", image_path
+    )
 
     assert status == "PARSE_FALLBACK"
-    assert any("Tesseract OCR chưa được cài" in warning for warning in extracted["parse_warnings"])
+    assert any(
+        "Tesseract OCR chưa được cài" in warning
+        for warning in extracted["parse_warnings"]
+    )
 
 
 def test_docx_embedded_scan_is_sent_through_local_ocr(tmp_path, monkeypatch) -> None:
@@ -150,9 +163,15 @@ def test_docx_embedded_scan_is_sent_through_local_ocr(tmp_path, monkeypatch) -> 
     monkeypatch.setattr(
         docx_parser,
         "ocr_image",
-        lambda _image: ("Manufacture Date: 2026-12-12\nBest Before Date: 2027-12-11", 300, 88.0),
+        lambda _image: (
+            "Manufacture Date: 2026-12-12\nBest Before Date: 2027-12-11",
+            300,
+            88.0,
+        ),
     )
-    extracted, status, raw_preview = docx_parser.parse_docx_document("doc_report", docx_path)
+    extracted, status, raw_preview = docx_parser.parse_docx_document(
+        "doc_report", docx_path
+    )
 
     assert status == "OK"
     assert extracted["manufacture_date"] == "2026-12-12"
@@ -161,7 +180,9 @@ def test_docx_embedded_scan_is_sent_through_local_ocr(tmp_path, monkeypatch) -> 
     assert "Manufacture Date" in raw_preview
 
 
-def test_filename_classifier_suggests_known_types_and_leaves_unknown_names_unclassified() -> None:
+def test_filename_classifier_suggests_known_types_and_leaves_unknown_names_unclassified() -> (
+    None
+):
     assert guess_doc_type("EX2612-98 PHYTO SAM.pdf") == "phyto"
     assert guess_doc_type("Contract EX2612-98.xls") == "excel_inv_pl"
     assert guess_doc_type("IPO26102600008-Dan On Foods.pdf") == "po_customer"
@@ -171,7 +192,9 @@ def test_filename_classifier_suggests_known_types_and_leaves_unknown_names_uncla
     assert guess_doc_type("unrecognized-document.pdf") is None
 
 
-def test_standalone_app_data_defaults_to_electron_user_data_location(tmp_path, monkeypatch) -> None:
+def test_standalone_app_data_defaults_to_electron_user_data_location(
+    tmp_path, monkeypatch
+) -> None:
     monkeypatch.delenv("DOF_APP_DATA_DIR", raising=False)
     monkeypatch.setenv("APPDATA", str(tmp_path))
 
@@ -211,14 +234,31 @@ def test_batch_upload_uses_selected_types_and_returns_parsed_documents() -> None
             files=[
                 ("doc_types", (None, "doc_report")),
                 ("doc_types", (None, "co_lot_list")),
-                ("files", ("NSX Report50001v10.docx", docx_buffer.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")),
-                ("files", ("Shelf life.xlsx", workbook_buffer.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")),
+                (
+                    "files",
+                    (
+                        "NSX Report50001v10.docx",
+                        docx_buffer.getvalue(),
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    ),
+                ),
+                (
+                    "files",
+                    (
+                        "Shelf life.xlsx",
+                        workbook_buffer.getvalue(),
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    ),
+                ),
             ],
         )
         assert uploaded.status_code == 200, uploaded.text
         documents = {doc["filename"]: doc for doc in uploaded.json()["documents"]}
         assert documents["NSX Report50001v10.docx"]["doc_type"] == "doc_report"
-        assert documents["NSX Report50001v10.docx"]["extracted"]["manufacture_date"] == "2026-05-01"
+        assert (
+            documents["NSX Report50001v10.docx"]["extracted"]["manufacture_date"]
+            == "2026-05-01"
+        )
         assert documents["Shelf life.xlsx"]["doc_type"] == "co_lot_list"
         assert documents["Shelf life.xlsx"]["extracted"]["lot_numbers"] == ["LOT-123"]
 
@@ -230,29 +270,45 @@ def test_original_preview_and_workbook_routes_are_session_scoped() -> None:
         data = loaded.json()
         sid = data["session"]["id"]
         pdf = next(doc for doc in data["documents"] if doc["filename"].endswith(".pdf"))
-        spreadsheet = next(doc for doc in data["documents"] if doc["filename"] == "BBD.xlsx")
-        legacy_spreadsheet = next(doc for doc in data["documents"] if doc["filename"].endswith(".xls"))
+        spreadsheet = next(
+            doc for doc in data["documents"] if doc["filename"] == "BBD.xlsx"
+        )
+        legacy_spreadsheet = next(
+            doc for doc in data["documents"] if doc["filename"].endswith(".xls")
+        )
 
         preview = client.get(f"/api/sessions/{sid}/documents/{pdf['id']}/preview")
         assert preview.status_code == 200
         assert preview.headers["content-type"] == "application/pdf"
         assert "file_path" not in pdf
-        assert client.get(f"/api/sessions/not-this-session/documents/{pdf['id']}/preview").status_code == 404
+        assert (
+            client.get(
+                f"/api/sessions/not-this-session/documents/{pdf['id']}/preview"
+            ).status_code
+            == 404
+        )
 
         modern = client.get(f"/api/sessions/{sid}/documents/{spreadsheet['id']}/sheets")
         assert modern.status_code == 200
         assert modern.json()["sheets"]
         assert modern.json()["sheets"][0]["rows"]
 
-        legacy = client.get(f"/api/sessions/{sid}/documents/{legacy_spreadsheet['id']}/sheets")
+        legacy = client.get(
+            f"/api/sessions/{sid}/documents/{legacy_spreadsheet['id']}/sheets"
+        )
         assert legacy.status_code == 200
         assert legacy.json()["sheets"]
         assert legacy.json()["sheets"][0]["rows"]
-        assert client.get(
-            f"/api/sessions/not-this-session/documents/{spreadsheet['id']}/sheets"
-        ).status_code == 404
+        assert (
+            client.get(
+                f"/api/sessions/not-this-session/documents/{spreadsheet['id']}/sheets"
+            ).status_code
+            == 404
+        )
 
-        unsupported_preview = client.get(f"/api/sessions/{sid}/documents/{spreadsheet['id']}/preview")
+        unsupported_preview = client.get(
+            f"/api/sessions/{sid}/documents/{spreadsheet['id']}/preview"
+        )
         assert unsupported_preview.status_code == 415
 
 
@@ -263,30 +319,58 @@ def test_full_active_phase_flow_on_sample_docs() -> None:
         data = res.json()
         sid = data["session"]["id"]
         assert len(data["documents"]) == 9
-        assert [phase["num"] for phase in data["phase_definitions"]] == [1, 2, 3, 4, 5, 6, 7]
+        assert [phase["num"] for phase in data["phase_definitions"]] == [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+        ]
         assert [phase["phase_num"] for phase in data["phases"]] == [1, 2, 3, 4, 5, 6, 7]
 
         docs = {doc["filename"]: doc for doc in data["documents"]}
         excel = next(doc for name, doc in docs.items() if name.endswith(".xls"))
         assert excel["extracted"]["total_amount"] == 253562.40000000002
         assert excel["extracted"]["invoice_date"] == "2026-12-14"
-        assert docs["CO EX2612-98 MP3 RCEP.pdf"]["extracted"]["gross_weight_kg"] == 24732.96
+        assert (
+            docs["CO EX2612-98 MP3 RCEP.pdf"]["extracted"]["gross_weight_kg"]
+            == 24732.96
+        )
         phyto = docs["EX2612-98 PHYTO SAM.pdf"]["extracted"]
         assert phyto["net_weight_kg"] == 21621.6
         assert phyto["gross_weight_kg"] == 24732.96
         assert docs["CO EX2612-98 MP3 RCEP.pdf"]["extracted"]["lot_numbers"] == []
-        assert docs["Docs IPO26102600008.pdf"]["extracted"]["invoice_date"] == "2026-12-14"
-        assert docs["Docs IPO26102600008.pdf"]["extracted"]["manufacture_date"] == "2026-12-12"
-        assert docs["Docs IPO26102600008.pdf"]["extracted"]["best_before_date"] == "2027-12-11"
-        assert docs["Docs IPO26102600008.pdf"]["extracted"]["lot_numbers"] == ["63460903"]
+        assert (
+            docs["Docs IPO26102600008.pdf"]["extracted"]["invoice_date"] == "2026-12-14"
+        )
+        assert (
+            docs["Docs IPO26102600008.pdf"]["extracted"]["manufacture_date"]
+            == "2026-12-12"
+        )
+        assert (
+            docs["Docs IPO26102600008.pdf"]["extracted"]["best_before_date"]
+            == "2027-12-11"
+        )
+        assert docs["Docs IPO26102600008.pdf"]["extracted"]["lot_numbers"] == [
+            "63460903"
+        ]
         assert docs["Docs IPO26102600008.pdf"]["extracted"]["net_weight_kg"] == 21621.6
-        assert docs["Docs IPO26102600008.pdf"]["extracted"]["gross_weight_kg"] == 24732.96
-        assert docs["Docs IPO26102600008.pdf"]["extracted"]["container_no"] == "EITU9648997"
+        assert (
+            docs["Docs IPO26102600008.pdf"]["extracted"]["gross_weight_kg"] == 24732.96
+        )
+        assert (
+            docs["Docs IPO26102600008.pdf"]["extracted"]["container_no"]
+            == "EITU9648997"
+        )
         assert docs["Docs IPO26102600008.pdf"]["extracted"]["seal_no"] == "EMCHDP3215"
         bol = docs["VNDANONFO0_CNSAMSCLUB_SGN5649983_C.pdf"]["extracted"]
         assert bol["quantity_cases"] == 3276
         assert bol["gross_weight_kg"] == 24732.96
-        po = docs["IPO26102600008-Dan On Foods Corporation - My Phuoc 3 Branch.pdf"]["extracted"]
+        po = docs["IPO26102600008-Dan On Foods Corporation - My Phuoc 3 Branch.pdf"][
+            "extracted"
+        ]
         assert po["commodity_name"]
         assert po["quantity_cases"] == 3276
         bbd = docs["BBD.xlsx"]["extracted"]
@@ -319,7 +403,15 @@ def test_full_active_phase_flow_on_sample_docs() -> None:
             phase_obj = next(x for x in r_run.json()["phases"] if x["phase_num"] == p)
             assert len(phase_obj["checks"]) >= 1
             for chk in phase_obj["checks"]:
-                assert {"id", "status", "giá_trị_A", "giá_trị_B", "độ_giống", "bằng_chứng", "hành_động"} <= chk.keys()
+                assert {
+                    "id",
+                    "status",
+                    "giá_trị_A",
+                    "giá_trị_B",
+                    "độ_giống",
+                    "bằng_chứng",
+                    "hành_động",
+                } <= chk.keys()
                 assert "source_file_1" in chk
                 assert "source_file_2" in chk
             if p == 1:
@@ -327,22 +419,36 @@ def test_full_active_phase_flow_on_sample_docs() -> None:
                 assert "Thiếu: contract_word" not in phase_obj["checks"][0]["giá_trị_B"]
                 assert phase_obj["checks"][2]["status"] == "PASS"
             if p == 2:
-                amount_check = next(chk for chk in phase_obj["checks"] if chk["id"] == "2.4")
+                amount_check = next(
+                    chk for chk in phase_obj["checks"] if chk["id"] == "2.4"
+                )
                 assert "253562.4" in amount_check["giá_trị_A"]
                 assert "N.W." in amount_check["giá_trị_A"]
-                date_check = next(chk for chk in phase_obj["checks"] if chk["id"] == "2.5")
+                date_check = next(
+                    chk for chk in phase_obj["checks"] if chk["id"] == "2.5"
+                )
                 assert date_check["status"] == "PASS"
                 assert date_check["source_file_1"] == "Docs IPO26102600008.pdf"
                 assert date_check["source_file_2"].endswith(".xls")
             if p == 3:
-                route_checks = [chk for chk in phase_obj["checks"] if chk["id"] != "3.4"]
-                assert all(chk["source_file_1"] == "Report50001v10.docx" for chk in route_checks)
-                ipo_check = next(chk for chk in phase_obj["checks"] if chk["id"] == "3.4")
+                route_checks = [
+                    chk for chk in phase_obj["checks"] if chk["id"] != "3.4"
+                ]
+                assert all(
+                    chk["source_file_1"] == "Report50001v10.docx"
+                    for chk in route_checks
+                )
+                ipo_check = next(
+                    chk for chk in phase_obj["checks"] if chk["id"] == "3.4"
+                )
                 assert ipo_check["status"] == "PASS"
                 assert ipo_check["giá_trị_A"] == "IPO26102600008"
                 assert ipo_check["giá_trị_B"] == "IPO26102600008"
                 assert ipo_check["source_file_1"].endswith(".xls")
-                assert ipo_check["source_file_2"] == "IPO26102600008-Dan On Foods Corporation - My Phuoc 3 Branch.pdf"
+                assert (
+                    ipo_check["source_file_2"]
+                    == "IPO26102600008-Dan On Foods Corporation - My Phuoc 3 Branch.pdf"
+                )
             if p == 4:
                 checks = {chk["id"]: chk for chk in phase_obj["checks"]}
                 assert checks["4.1"]["status"] == "PASS"
@@ -357,9 +463,14 @@ def test_full_active_phase_flow_on_sample_docs() -> None:
             if p == 5:
                 checks = {chk["id"]: chk for chk in phase_obj["checks"]}
                 assert list(checks) == ["5.1", "5.2"]
-                assert checks["5.1"]["source_file_1"] == "IPO26102600008-Dan On Foods Corporation - My Phuoc 3 Branch.pdf"
+                assert (
+                    checks["5.1"]["source_file_1"]
+                    == "IPO26102600008-Dan On Foods Corporation - My Phuoc 3 Branch.pdf"
+                )
                 assert checks["5.1"]["source_file_2"] == "EX2612-98 PHYTO SAM.pdf"
-                assert checks["5.1"]["giá_trị_A"] == "Member Mark's Roasted Mix nut 1.1kg"
+                assert (
+                    checks["5.1"]["giá_trị_A"] == "Member Mark's Roasted Mix nut 1.1kg"
+                )
                 assert checks["5.1"]["status"] == "FAIL"
                 assert checks["5.2"]["source_file_1"].endswith(".xls")
                 assert checks["5.2"]["source_file_2"] == "EX2612-98 PHYTO SAM.pdf"
@@ -368,7 +479,10 @@ def test_full_active_phase_flow_on_sample_docs() -> None:
                 checks = {chk["id"]: chk for chk in phase_obj["checks"]}
                 assert list(checks) == ["6.1"]
                 assert checks["6.1"]["source_file_1"] == "CO EX2612-98 MP3 RCEP.pdf"
-                assert checks["6.1"]["source_file_2"] == "VNDANONFO0_CNSAMSCLUB_SGN5649983_C.pdf"
+                assert (
+                    checks["6.1"]["source_file_2"]
+                    == "VNDANONFO0_CNSAMSCLUB_SGN5649983_C.pdf"
+                )
             if p == 7:
                 checks = {chk["id"]: chk for chk in phase_obj["checks"]}
                 assert list(checks) == ["7.1"]
@@ -410,7 +524,9 @@ def test_bol_parses_wrapped_seals_sailing_date_and_generic_vessel() -> None:
         "49465.920 KGS\n"
         "VOYAGE# 1771-019N\n"
     )
-    data, status, _ = pdf_parser._parse_document_text("bol", sample_bol, empty_extracted())
+    data, status, _ = pdf_parser._parse_document_text(
+        "bol", sample_bol, empty_extracted()
+    )
     assert status == "OK"
     assert data["container_no"] == "EMCU1845294; EGSU0231520"
     assert data["seal_no"] == "EMCDAE0295; EMCDAE1855"
@@ -488,18 +604,30 @@ def test_phase_four_supports_single_file_report_or_shelf_life() -> None:
             "documents": [
                 {
                     "filename": "Shelf life.xlsx",
-                    "extracted": {"manufacture_date": "2026-12-12", "quantity_cases": 3276},
+                    "extracted": {
+                        "manufacture_date": "2026-12-12",
+                        "quantity_cases": 3276,
+                    },
                 }
             ],
         },
     }
     checks_shelf, _ = run_phase(4, shelf_only, {})
-    assert {c["id"]: c["status"] for c in checks_shelf} == {"4.1": "PASS", "4.2": "PASS"}
+    assert {c["id"]: c["status"] for c in checks_shelf} == {
+        "4.1": "PASS",
+        "4.2": "PASS",
+    }
     assert "Chế độ 1 file (Shelf Life)" in checks_shelf[0]["bằng_chứng"]
 
 
 def test_partner_workflows_sample_end_to_end() -> None:
     client = TestClient(app)
+    partners = {
+        partner["id"]: partner for partner in client.get("/api/partners").json()
+    }
+    assert partners["dan_d_food"]["name"] == "LONDON DRUG"
+    assert partners["dan_d_food"]["short_name"] == "LONDON DRUG"
+
     for partner_id, expected_phases in (
         ("dollarama", [1, 2, 3, 4, 5, 6]),
         ("dan_d_food", [1, 2, 3, 4, 5]),
@@ -512,11 +640,126 @@ def test_partner_workflows_sample_end_to_end() -> None:
         assert detail["partner_id"] == partner_id
         assert [p["num"] for p in detail["phase_definitions"]] == expected_phases
 
+        checks_by_phase: dict[int, dict[str, dict]] = {}
         for p in expected_phases:
             r_run = client.post(f"/api/sessions/{sid}/phases/{p}/run")
             assert r_run.status_code == 200
+            phase_obj = next(
+                item for item in r_run.json()["phases"] if item["phase_num"] == p
+            )
+            checks_by_phase[p] = {check["id"]: check for check in phase_obj["checks"]}
             r_conf = client.post(f"/api/sessions/{sid}/phases/{p}/confirm")
             assert r_conf.status_code == 200
+
+        if partner_id == "dollarama":
+            contract = next(
+                doc for doc in detail["documents"] if doc["doc_type"] == "contract_word"
+            )["extracted"]
+            assert contract["quantity_cases"] == 3635
+            assert contract["total_amount"] == 133745.04
+            assert set(contract["po_numbers"]) == {"4510559492", "4510559493"}
+            bol = next(doc for doc in detail["documents"] if doc["doc_type"] == "bol")[
+                "extracted"
+            ]
+            assert bol["container_no"] == "ONEU6102705"
+            assert bol["seal_no"] == "VN33536AW"
+            invoice = next(
+                doc
+                for doc in detail["documents"]
+                if doc["doc_type"] == "commercial_invoice"
+            )["extracted"]
+            assert invoice["seal_no"] == "VN33536AW"
+            assert invoice["etd"] == "2026-11-29"
+            pkl_xls = next(
+                doc
+                for doc in detail["documents"]
+                if doc["filename"] == "PKL EX2611-33 Dollarama.xls"
+            )["extracted"]
+            assert pkl_xls["applicant"] == "DOLLARAMA L.P."
+            assert "1.2" not in checks_by_phase[1]
+            assert checks_by_phase[2]["2.2"]["status"] == "PASS"
+            assert checks_by_phase[2]["2.4"]["status"] == "PASS"
+            assert "Qty=3635" in checks_by_phase[2]["2.4"]["giá_trị_A"]
+            assert checks_by_phase[2]["2.5"]["status"] == "PASS"
+            assert (
+                "PO# (2 chiều)=4510559492, 4510559493"
+                in checks_by_phase[2]["2.5"]["giá_trị_A"]
+            )
+            assert "QTY=3635" in checks_by_phase[2]["2.5"]["giá_trị_A"]
+            assert checks_by_phase[4]["4.1"]["status"] == "PASS"
+            assert "SEAL=VN33536AW" in checks_by_phase[4]["4.1"]["giá_trị_A"]
+
+        elif partner_id == "dan_d_food":
+            assert "LONDON DRUG" in detail["session"]["title"]
+            telex = next(
+                doc
+                for doc in detail["documents"]
+                if doc["filename"] == "TELEX HBL#VAN112605278.pdf"
+            )["extracted"]
+            assert telex["container_no"] == "MSGU6169576"
+            assert telex["seal_no"] == "FX49763067"
+            assert set(telex["po_numbers"]) == {"310845"}
+            assert telex["quantity_cases"] == 2702
+            assert telex["gross_weight_kg"] == 17077.9
+            assert telex["vessel_name"] == "MSC ROMA V.UK648A"
+            assert telex["on_board_date"] == "2026-11-28"
+            pkl = next(
+                doc
+                for doc in detail["documents"]
+                if doc["filename"] == "PKL EX2611-34.pdf"
+            )["extracted"]
+            assert pkl["quantity_cases"] == 2702
+            assert pkl["gross_weight_kg"] == 17077.9
+            composite = checks_by_phase[3]["3.3"]
+            assert "Seal No=FX49763067" in composite["giá_trị_A"]
+            assert "PO Number=310845" in composite["giá_trị_A"]
+            assert "Ocean Vessel=MSC ROMA UK647A" in composite["giá_trị_A"]
+            assert "Quantity=2702" in composite["giá_trị_A"]
+            assert composite["status"] == "FAIL"
+            assert "Ocean Vessel: lệch" in composite["bằng_chứng"]
+            assert checks_by_phase[4]["4.1"]["status"] == "PASS"
+            assert checks_by_phase[4]["4.2"]["status"] == "PASS"
+
+        elif partner_id == "loblaw":
+            contract = next(
+                doc for doc in detail["documents"] if doc["doc_type"] == "contract_word"
+            )["extracted"]
+            assert contract["quantity_cases"] == 2112
+            assert contract["total_amount"] == 160512
+            assert contract["gross_weight_kg"] == 18458.88
+            p_inv = next(
+                doc for doc in detail["documents"] if doc["doc_type"] == "excel_inv_pl"
+            )["extracted"]
+            assert p_inv["gross_weight_kg"] == 18458.88
+            assert p_inv["net_weight_kg"] == 15341.57
+            assert p_inv["total_amount"] == 160512
+            assert p_inv["etd"] == "2026-12-11"
+            fcr = next(doc for doc in detail["documents"] if doc["doc_type"] == "bol")[
+                "extracted"
+            ]
+            assert fcr["container_no"] == "HMMU6802071"
+            assert fcr["seal_no"] == "26H2099756"
+            assert fcr["quantity_cases"] == 2112
+            assert fcr["gross_weight_kg"] == 18458.88
+            assert fcr["vessel_name"] == "ONE MILLAU 0048E"
+            assert fcr["means_of_transport"] == "ONE MILLAU 0048E"
+            assert fcr["on_board_date"] == "2026-12-11"
+            assert set(fcr["po_numbers"]) == {"488665675635261002"}
+            assert set(checks_by_phase[1]) == {"1.1", "1.3"}
+            assert checks_by_phase[1]["1.1"]["status"] == "PASS"
+            assert set(checks_by_phase[3]) == {"3.1"}
+            p3 = checks_by_phase[3]["3.1"]
+            assert p3["status"] == "PASS"
+            assert "PO# (2 chiều)=488665675635261002" in p3["giá_trị_A"]
+            assert "Means of Transport=ONE MILLAU 0048E" in p3["giá_trị_A"]
+            assert "Gross Weight=18458.88" in p3["giá_trị_A"]
+            assert "ETD ↔ Onboard=2026-12-11" in p3["giá_trị_A"]
+            p4 = checks_by_phase[4]["4.2"]
+            assert p4["status"] == "PASS"
+            assert "Qty=2112" in p4["giá_trị_A"]
+            assert "Gross Weight=18458.88" in p4["giá_trị_A"]
+            assert "Means of Transport=ONE MILLAU 0048E" in p4["giá_trị_A"]
+            assert "ETD ↔ Onboard=2026-12-11" in p4["giá_trị_A"]
 
         rep = client.get(f"/api/sessions/{sid}/report")
         assert rep.status_code == 200
@@ -525,3 +768,105 @@ def test_partner_workflows_sample_end_to_end() -> None:
         xlsx = client.get(f"/api/sessions/{sid}/export-excel")
         assert xlsx.status_code == 200
         assert len(xlsx.content) > 1000
+
+
+def test_composite_group_checks_strict_dates_and_bidirectional_po() -> None:
+    ok = _check_group(
+        "group-ok",
+        [
+            {
+                "label": "PO# (2 chiều)",
+                "a": ["488665675635261002"],
+                "b": ["488665675635261002"],
+                "mode": "set",
+            },
+            {
+                "label": "ETD ↔ Onboard",
+                "a": "2026-12-11",
+                "b": "11-Dec-26",
+                "mode": "date",
+            },
+        ],
+        "Composite pass",
+    )
+    assert ok["status"] == "PASS"
+    assert "PO# (2 chiều)=488665675635261002" in ok["giá_trị_A"]
+
+    fail = _check_group(
+        "group-fail",
+        [
+            {
+                "label": "PO# (2 chiều)",
+                "a": ["488665675635261002"],
+                "b": ["488665675635261002", "488665675635261003"],
+                "mode": "set",
+            },
+            {
+                "label": "ETD ↔ Onboard",
+                "a": "2026-12-11",
+                "b": "2026-12-12",
+                "mode": "date",
+            },
+        ],
+        "Composite mismatch",
+    )
+    assert fail["status"] == "FAIL"
+    assert "PO# (2 chiều): lệch" in fail["bằng_chứng"]
+    assert "ETD ↔ Onboard: lệch" in fail["bằng_chứng"]
+
+
+def test_excel_preview_returns_full_workbook_without_truncation(tmp_path) -> None:
+    from parsers.excel_parser import read_excel_preview
+
+    workbook_path = tmp_path / "large-preview.xlsx"
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.title = "FullData"
+    row_count = 1501
+    column_count = 81
+    rows = [
+        [f"R{row_index}C{column_index}" for column_index in range(1, column_count + 1)]
+        for row_index in range(1, row_count + 1)
+    ]
+    for row in rows:
+        sheet.append(row)
+    workbook.save(workbook_path)
+
+    preview = read_excel_preview(workbook_path)
+    loaded_rows = preview["sheets"][0]["rows"]
+    assert len(loaded_rows) == row_count
+    assert len(loaded_rows[0]) == column_count
+    assert len(loaded_rows[-1]) == column_count
+    assert loaded_rows[-1][-1] == f"R{row_count}C{column_count}"
+    assert preview["truncated"] is False
+    assert preview["row_limit"] is None
+    assert preview["column_limit"] is None
+
+
+def test_tiff_preview_exposes_all_pages(tmp_path, monkeypatch) -> None:
+    import main
+
+    first = Image.new("RGB", (12, 12), color=(255, 0, 0))
+    second = Image.new("RGB", (12, 12), color=(0, 0, 255))
+    tiff_path = tmp_path / "multi-page.tiff"
+    first.save(tiff_path, format="TIFF", save_all=True, append_images=[second])
+    monkeypatch.setattr(
+        main,
+        "_get_document_path",
+        lambda _session_id, _document_id: (
+            {"filename": "multi-page.tiff"},
+            tiff_path,
+        ),
+    )
+
+    page_one = main.preview_document("session", 1, page=1)
+    page_two = main.preview_document("session", 1, page=2)
+    assert page_one.status_code == 200
+    assert page_one.headers["X-Page-Count"] == "2"
+    assert page_two.status_code == 200
+    assert page_two.headers["X-Page-Count"] == "2"
+    assert page_one.body != page_two.body
+
+    with pytest.raises(HTTPException) as exc_info:
+        main.preview_document("session", 1, page=3)
+    assert exc_info.value.status_code == 404
