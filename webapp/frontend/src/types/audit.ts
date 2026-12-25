@@ -84,6 +84,7 @@ export interface FinalReport {
   po_number: string;
   contract_no: string;
   total_checks: number;
+  scoreable_total: number;
   passed: number;
   failed_count: number;
   missing_count: number;

@@ -62,9 +62,11 @@ export function Step3Report({ session }: Step3ReportProps) {
       {/* KPI Cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <div className="bg-white rounded-xl border border-dof-border p-4">
-          <div className="text-xs text-slate-500">Tỉ lệ PASS</div>
+          <div className="text-xs text-slate-500">Tỉ lệ PASS (không tính THIẾU/NA)</div>
           <div className="text-2xl font-black text-emerald-600 mt-1">{report.pass_rate}%</div>
-          <div className="text-[11px] text-slate-500 mt-0.5">{report.passed}/{report.total_checks} checks</div>
+          <div className="text-[11px] text-slate-500 mt-0.5">
+            {report.passed}/{report.scoreable_total ?? report.total_checks} checks chấm điểm
+          </div>
         </div>
         <div className="bg-white rounded-xl border border-dof-border p-4">
           <div className="text-xs text-slate-500">Số mục PASS</div>

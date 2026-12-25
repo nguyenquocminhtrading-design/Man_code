@@ -40,8 +40,10 @@ def build_final_report(session: dict[str, Any], phases: list[dict[str, Any]]) ->
     failed = [c for c in all_checks if c["status"] == "FAIL"]
     missing = [c for c in all_checks if c["status"] == "THIẾU"]
     na = sum(1 for c in all_checks if c["status"] == "NA")
+    scoreable = passed + len(failed)
 
-    pass_rate = round((passed / total * 100.0), 1) if total else 0.0
+    # THIẾU/NA là cờ cảnh báo thiếu dữ liệu, không kéo điểm cuối xuống.
+    pass_rate = round((passed / scoreable * 100.0), 1) if scoreable else 0.0
 
     risk_groups: dict[str, list[dict[str, Any]]] = {"Cao": [], "Trung bình": [], "Thấp": []}
     for c in failed + missing:
@@ -54,6 +56,7 @@ def build_final_report(session: dict[str, Any], phases: list[dict[str, Any]]) ->
         "po_number": session.get("po_number", ""),
         "contract_no": session.get("contract_no", ""),
         "total_checks": total,
+        "scoreable_total": scoreable,
         "passed": passed,
         "failed_count": len(failed),
         "missing_count": len(missing),
@@ -77,7 +80,15 @@ def export_report_excel(report: dict[str, Any]) -> bytes:
     ws.append(["DAN ON FOODS - EXPORT DOCUMENT AUDIT REPORT"])
     ws["A1"].font = Font(bold=True, size=14, color="1B2E59")
     ws.append(["Phiên Audit:", report["title"], "PO:", report["po_number"], "Contract:", report["contract_no"]])
-    ws.append(["Tỉ lệ PASS:", f"{report['pass_rate']}%", "PASS:", report["passed"], "FAIL:", report["failed_count"], "THIẾU:", report["missing_count"]])
+    ws.append([
+        "Tỉ lệ PASS (không tính THIẾU/NA):",
+        f"{report['pass_rate']}%",
+        f"PASS/Chấm điểm: {report['passed']}/{report.get('scoreable_total', report['total_checks'])}",
+        "FAIL:",
+        report["failed_count"],
+        "THIẾU:",
+        report["missing_count"],
+    ])
     ws.append([])
 
     headers = [

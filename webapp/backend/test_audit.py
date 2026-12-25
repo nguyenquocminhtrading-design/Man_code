@@ -14,6 +14,7 @@ from parsers import docx_parser, guess_doc_type, ocr, pdf_parser
 from parsers.models import empty_extracted
 from parsers.ocr import OCRUnavailableError
 from main import app
+from report_service import build_final_report
 from standalone_launcher import _app_data_root
 
 
@@ -909,3 +910,181 @@ def test_missing_ipo_bol_invoice_still_allows_all_partners() -> None:
 
         assert client.get(f"/api/sessions/{sid}/report").status_code == 200
         assert client.get(f"/api/sessions/{sid}/export-excel").status_code == 200
+
+
+def test_final_report_pass_rate_excludes_missing_and_na_checks() -> None:
+    session = {"id": "score-session", "title": "Score test", "po_number": "PO1", "contract_no": "C1"}
+    phases = [
+        {
+            "phase_num": 1,
+            "phase_name": "P1",
+            "checks": [
+                {"id": "1.1", "status": "PASS", "rủi_ro": "Thấp"},
+                {"id": "1.2", "status": "PASS", "rủi_ro": "Thấp"},
+                {"id": "1.3", "status": "FAIL", "rủi_ro": "Cao"},
+                {"id": "1.4", "status": "THIẾU", "rủi_ro": "Trung bình"},
+                {"id": "1.5", "status": "NA", "rủi_ro": "Thấp"},
+            ],
+        }
+    ]
+    report = build_final_report(session, phases)
+    assert report["total_checks"] == 5
+    assert report["scoreable_total"] == 3
+    assert report["passed"] == 2
+    assert report["failed_count"] == 1
+    assert report["missing_count"] == 1
+    assert report["na_count"] == 1
+    assert report["pass_rate"] == 66.7
+
+    phases_without_missing = [
+        {
+            "phase_num": 1,
+            "phase_name": "P1",
+            "checks": [
+                {"id": "1.1", "status": "PASS", "rủi_ro": "Thấp"},
+                {"id": "1.2", "status": "PASS", "rủi_ro": "Thấp"},
+                {"id": "1.3", "status": "FAIL", "rủi_ro": "Cao"},
+            ],
+        }
+    ]
+    report_without_missing = build_final_report(session, phases_without_missing)
+    assert report_without_missing["pass_rate"] == report["pass_rate"]
+
+
+def test_missing_co_and_phyto_flags_only_and_allows_all_phases() -> None:
+    client = TestClient(app)
+    expected_missing_checks = {
+        "sam": {"5.1", "5.2", "6.1", "7.1"},
+        "dollarama": {"6.1", "6.2"},
+        "dan_d_food": {"5.1", "5.2"},
+        "loblaw": set(),
+    }
+    for partner_id, expected_missing in expected_missing_checks.items():
+        loaded = client.post(f"/api/sessions/load-sample?partner_id={partner_id}")
+        assert loaded.status_code == 200
+        detail = loaded.json()
+        sid = detail["session"]["id"]
+        for doc in detail["documents"]:
+            if doc["doc_type"] in {"co", "phyto"}:
+                deleted = client.delete(f"/api/sessions/{sid}/documents/{doc['id']}")
+                assert deleted.status_code == 200
+
+        checks_by_id: dict[str, dict] = {}
+        for phase in detail["phase_definitions"]:
+            phase_num = phase["num"]
+            ran = client.post(f"/api/sessions/{sid}/phases/{phase_num}/run")
+            assert ran.status_code == 200, (partner_id, phase_num, ran.text)
+            phase_obj = next(
+                item for item in ran.json()["phases"] if item["phase_num"] == phase_num
+            )
+            assert phase_obj["checks"]
+            for check in phase_obj["checks"]:
+                checks_by_id[check["id"]] = check
+            assert (
+                client.post(f"/api/sessions/{sid}/phases/{phase_num}/confirm").status_code
+                == 200
+            )
+
+        for check_id in expected_missing:
+            assert checks_by_id[check_id]["status"] == "THIẾU", (partner_id, check_id)
+
+        report = client.get(f"/api/sessions/{sid}/report").json()
+        scoreable = report["passed"] + report["failed_count"]
+        expected_rate = round(report["passed"] / scoreable * 100.0, 1) if scoreable else 0.0
+        assert report["pass_rate"] == expected_rate
+        assert report["scoreable_total"] == scoreable
+
+
+def test_role_rotation_uses_equivalent_files_but_never_self_compares() -> None:
+    base = empty_extracted()
+
+    def doc(filename: str, **fields) -> dict:
+        extracted = {**base, **fields}
+        return {
+            "filename": filename,
+            "filenames": [filename],
+            "extracted": extracted,
+        }
+
+    # SAM: thiếu Commercial Invoice nhưng Excel/Report có cùng invoice_date -> xoay qua lại.
+    sam_docs = {
+        "contract_word": doc(
+            "Report50001v10.docx",
+            contract_no="IPO1",
+            invoice_date="2026-12-14",
+        ),
+        "excel_inv_pl": doc(
+            "Contract.xls",
+            contract_no="IPO1",
+            invoice_date="2026-12-14",
+            shipper="DAN ON",
+            consignee="SAM",
+            commodity_name="MIX NUT",
+            quantity_cases=3276,
+            total_amount=253562.4,
+        ),
+    }
+    checks, _ = run_phase(2, sam_docs, {"partner_id": "sam"})
+    by_id = {check["id"]: check for check in checks}
+    assert by_id["2.5"]["status"] == "PASS"
+    assert by_id["2.5"]["source_file_1"].endswith(".xls")
+    assert by_id["2.5"]["source_file_2"] == "Report50001v10.docx"
+
+    # Partner: thiếu Packing List PDF thì dùng Commercial Invoice thay thế.
+    partner_docs = {
+        "contract_word": doc("Contract.xls", contract_no="C1", po_no="PO1"),
+        "commercial_invoice": doc(
+            "INV.pdf",
+            invoice_no="EX1",
+            container_no="EITU9648997",
+            seal_no="EMCHDP3215",
+            quantity_cases=2702,
+            gross_weight_kg=17077.9,
+        ),
+        "bol": doc(
+            "HBL.pdf",
+            invoice_no="EX1",
+            container_no="EITU9648997",
+            seal_no="EMCHDP3215",
+            quantity_cases=2702,
+            gross_weight_kg=17077.9,
+        ),
+    }
+    partner_checks, _ = run_phase(
+        4, partner_docs, {"partner_id": "dan_d_food"}
+    )
+    partner_by_id = {check["id"]: check for check in partner_checks}
+    assert partner_by_id["4.1"]["status"] == "PASS"
+    assert partner_by_id["4.2"]["status"] == "PASS"
+    assert partner_by_id["4.1"]["source_file_1"] == "INV.pdf"
+
+    # Chỉ có 1 file duy nhất cho cả 2 vai trò: phải là THIẾU, không được tự so với chính nó.
+    single_excel = {
+        "excel_inv_pl": doc(
+            "Only.xls",
+            contract_no="IPO1",
+            invoice_no="EX1",
+            invoice_date="2026-12-14",
+            shipper="DAN ON",
+            consignee="SAM",
+            commodity_name="MIX NUT",
+            quantity_cases=3276,
+            total_amount=253562.4,
+        )
+    }
+    single_checks, _ = run_phase(2, single_excel, {"partner_id": "sam"})
+    assert all(check["status"] == "THIẾU" for check in single_checks)
+
+    single_bol = {
+        "bol": doc(
+            "BOL.pdf",
+            container_no="EITU9648997",
+            seal_no="EMCHDP3215",
+            quantity_cases=2702,
+            gross_weight_kg=17077.9,
+        )
+    }
+    single_partner_checks, _ = run_phase(
+        4, single_bol, {"partner_id": "loblaw"}
+    )
+    assert all(check["status"] == "THIẾU" for check in single_partner_checks)

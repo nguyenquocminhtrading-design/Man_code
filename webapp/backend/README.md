@@ -59,6 +59,12 @@ The runtime flow is: [main.py](./main.py) receives the request, [parsers/\_\_ini
 
 In Step 2, users can review phases individually or run and confirm P1–P7 sequentially with one action before opening the final report. P3.4 checks the IPO reference between the Contract workbook and IPO PDF; P4 uses Shelf Life data without BBD; P5 checks the item name from the IPO PDF and keeps the workbook-to-Phyto weight comparison separate.
 
+### Document role rotation, missing files and final score
+
+- For every partner, the audit engine resolves document roles with automatic fallback between equivalent files: `commercial_invoice ↔ packing_list ↔ excel_inv_pl ↔ report.docx/contract_word/doc_report`. A role only falls back when its preferred document is missing; if both sides of a check would resolve to the same single file, the check is marked `THIẾU` instead of comparing a file with itself.
+- Missing files never block a phase from running or being confirmed. When CO/Phyto are not uploaded, dependent checks are still created and flagged with status `THIẾU` (not `FAIL`).
+- Final score `pass_rate = PASS / (PASS + FAIL)`; `THIẾU` and `NA` checks remain visible as warnings but are excluded from the scoring denominator.
+
 | Python file | Responsibility |
 | --- | --- |
 | [main.py](./main.py) | FastAPI routes and application orchestration: sessions, single/batch uploads, filename classification, parse invocation, previews, sequential phase execution, check updates, reports, and static frontend serving. |
