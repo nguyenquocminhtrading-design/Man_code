@@ -10,6 +10,7 @@ from typing import Any
 import openpyxl
 import xlrd
 
+from .common_fields import add_container_seal_pair, add_lot_row
 from .models import empty_extracted
 
 
@@ -371,22 +372,22 @@ def _parse_generic_trade_workbook(
                 if (
                     "CONTAINER/SEAL" in cu or "CONTAINER NO" in cu or "CNTR" in cu
                 ) and idx + 1 < len(cells):
-                    m_cs = re.search(
+                    for m_cs in re.finditer(
                         r"\b([A-Z]{4}\d{7})\s*(?:/|\s+)\s*([A-Z0-9][A-Z0-9\-]{4,19})\b",
                         cells[idx + 1],
                         re.I,
-                    )
-                    if m_cs:
-                        data["container_no"] = m_cs.group(1).upper()
-                        data["seal_no"] = m_cs.group(2).upper()
-            m_pair_any = re.search(
+                    ):
+                        add_container_seal_pair(
+                            data, m_cs.group(1), m_cs.group(2)
+                        )
+            for m_pair_any in re.finditer(
                 r"\b([A-Z]{4}\d{7})\s*/\s*([A-Z0-9][A-Z0-9\-]{4,19})\b",
                 joined,
                 re.I,
-            )
-            if m_pair_any:
-                data["container_no"] = m_pair_any.group(1).upper()
-                data["seal_no"] = m_pair_any.group(2).upper()
+            ):
+                add_container_seal_pair(
+                    data, m_pair_any.group(1), m_pair_any.group(2)
+                )
 
         # Find tabular totals / lines
         header_idx = next(
@@ -541,8 +542,8 @@ def _parse_lot_code_list(rows: list[list[Any]], data: dict[str, Any]) -> None:
         if m_inv and not data["invoice_no"]:
             data["invoice_no"] = m_inv.group(1).upper()
         m_c = re.search(r"\b([A-Z]{4}\d{7})\b", joined)
-        if m_c and not data["container_no"]:
-            data["container_no"] = m_c.group(1).upper()
+        if m_c:
+            add_container_seal_pair(data, m_c.group(1))
         for cell in row:
             cs = str(cell or "").strip()
             if re.fullmatch(r"\d{7,10}", cs) and cs not in lots:
@@ -643,11 +644,12 @@ def parse_excel_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str
                         data["destination"] = cs
                         break
 
+        header_pattern = r"Number of (?:bags|cartons|ctns|cases)|Quantity|Qty"
         header_idx = next(
             (
                 i
                 for i, row in enumerate(pack_sheet)
-                if _find_column(row, r"Number of bags|Quantity")
+                if _find_column(row, header_pattern)
                 and _find_column(row, r"Unit Price")
                 and _find_column(row, r"Total Amount")
             ),
@@ -655,9 +657,10 @@ def parse_excel_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str
         )
         if header_idx is not None:
             header = pack_sheet[header_idx]
-            quantity_col = _find_column(header, r"Number of bags|Quantity")
+            quantity_col = _find_column(header, header_pattern)
             price_col = _find_column(header, r"Unit Price")
             total_col = _find_column(header, r"Total Amount")
+            description_col = _find_column(header, r"Description")
             net_col = gross_col = None
             for subheader in pack_sheet[
                 header_idx + 1 : min(header_idx + 4, len(pack_sheet))
@@ -673,46 +676,144 @@ def parse_excel_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str
                     else _find_column(subheader, r"Gross\.?\s*W")
                 )
 
+            quantity_sum = 0.0
+            total_sum = 0.0
+            net_sum = 0.0
+            gross_sum = 0.0
+            total_row_values: dict[str, float] = {}
+            product_names: list[str] = []
+
             for row in pack_sheet[header_idx + 1 :]:
+                joined = " ".join(
+                    str(cell).strip() for cell in row if cell is not None and str(cell).strip()
+                )
+                if not joined:
+                    continue
+                row_cells = [
+                    str(cell).strip() for cell in row if cell is not None and str(cell).strip()
+                ]
+                is_total_row = any(
+                    cell.casefold() in {"total", "tổng cộng", "tong cong"}
+                    for cell in row_cells[:2]
+                )
+                if is_total_row:
+                    for key, col in (
+                        ("quantity", quantity_col),
+                        ("total", total_col),
+                        ("net", net_col),
+                        ("gross", gross_col),
+                    ):
+                        if col is not None and col < len(row):
+                            value = _strict_number(row[col])
+                            if value is None:
+                                value = _to_float(row[col])
+                            if value is not None:
+                                total_row_values[key] = value
+                    break
+
                 quantity = (
-                    _to_float(row[quantity_col])
+                    _strict_number(row[quantity_col])
                     if quantity_col is not None and quantity_col < len(row)
                     else None
                 )
                 total = (
-                    _to_float(row[total_col])
+                    _strict_number(row[total_col])
                     if total_col is not None and total_col < len(row)
                     else None
                 )
-                if quantity is None or total is None:
-                    continue
-                data["quantity_cases"] = quantity
-                data["unit_price"] = (
-                    _to_float(row[price_col])
+                price = (
+                    _strict_number(row[price_col])
                     if price_col is not None and price_col < len(row)
                     else None
                 )
-                data["total_amount"] = total
-                data["net_weight_kg"] = (
-                    _to_float(row[net_col])
+                net = (
+                    _strict_number(row[net_col])
                     if net_col is not None and net_col < len(row)
                     else None
                 )
-                data["gross_weight_kg"] = (
-                    _to_float(row[gross_col])
+                gross = (
+                    _strict_number(row[gross_col])
                     if gross_col is not None and gross_col < len(row)
                     else None
                 )
-                product_names = [
-                    str(cell).strip()
-                    for cell in row
-                    if isinstance(cell, str)
-                    and len(cell.strip()) > 5
-                    and any(word in cell.upper() for word in ("MIX", "NUT", "MEMBER"))
-                ]
-                if product_names:
-                    data["commodity_name"] = max(product_names, key=len)
-                break
+                if quantity is not None and quantity > 0:
+                    quantity_sum += quantity
+                if total is not None and total > 0:
+                    total_sum += total
+                if net is not None and net > 0:
+                    net_sum += net
+                if gross is not None and gross > 0:
+                    gross_sum += gross
+                if price is not None and data["unit_price"] is None:
+                    data["unit_price"] = price
+
+                description = ""
+                if description_col is not None and description_col < len(row):
+                    description = " ".join(str(row[description_col] or "").split())
+                if not description or not any(
+                    word in description.upper() for word in ("MIX", "NUT", "MEMBER")
+                ):
+                    candidates = [
+                        " ".join(str(cell).split())
+                        for cell in row
+                        if isinstance(cell, str)
+                        and len(str(cell).strip()) > 5
+                        and any(
+                            word in str(cell).upper()
+                            for word in (
+                                "MIX",
+                                "NUT",
+                                "MEMBER",
+                                "CASHEW",
+                                "PISTACHIO",
+                            )
+                        )
+                    ]
+                    if candidates:
+                        description = max(candidates, key=len)
+                if (
+                    len(description) > 5
+                    and any(
+                        word in description.upper()
+                        for word in ("MIX", "NUT", "MEMBER", "CASHEW", "PISTACHIO")
+                    )
+                    and description not in product_names
+                ):
+                    product_names.append(description)
+
+            if total_row_values:
+                for key, label, row_sum, data_key in (
+                    ("quantity", "quantity_cases", quantity_sum, "quantity_cases"),
+                    ("total", "total_amount", total_sum, "total_amount"),
+                    ("net", "net_weight_kg", net_sum, "net_weight_kg"),
+                    ("gross", "gross_weight_kg", gross_sum, "gross_weight_kg"),
+                ):
+                    declared = total_row_values.get(key)
+                    if declared is None:
+                        continue
+                    if row_sum > 0 and abs(declared - row_sum) > 0.01:
+                        data["parse_warnings"].append(
+                            f"Dòng TOTAL lệch tổng các dòng hàng ({label}): "
+                            f"TOTAL={declared}, tổng dòng={round(row_sum, 2)}."
+                        )
+            if quantity_sum > 0:
+                data["quantity_cases"] = quantity_sum
+            elif "quantity" in total_row_values:
+                data["quantity_cases"] = total_row_values["quantity"]
+            if total_sum > 0:
+                data["total_amount"] = total_sum
+            elif "total" in total_row_values:
+                data["total_amount"] = total_row_values["total"]
+            if net_sum > 0:
+                data["net_weight_kg"] = net_sum
+            elif "net" in total_row_values:
+                data["net_weight_kg"] = total_row_values["net"]
+            if gross_sum > 0:
+                data["gross_weight_kg"] = gross_sum
+            elif "gross" in total_row_values:
+                data["gross_weight_kg"] = total_row_values["gross"]
+            if product_names and not data["commodity_name"]:
+                data["commodity_name"] = "; ".join(product_names)
 
         data["shipper"] = data["seller_name"]
         data["consignee"] = data["buyer_name"]
@@ -747,6 +848,8 @@ def parse_excel_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str
         or "LOT CODE LIST" in sheets
         or doc_type == "co_lot_list"
     ):
+        lot_row_quantity_sum = 0.0
+        has_lot_row_quantity = False
         for sname, rows in sheets.items():
             header_row_idx = next(
                 (
@@ -778,48 +881,82 @@ def parse_excel_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str
                     data["seller_name"] = joined.split("Seller:", 1)[1].strip()
                 if "Buyer:" in joined and not data["buyer_name"]:
                     data["buyer_name"] = joined.split("Buyer:", 1)[1].strip()
+
                 if header_row_idx is not None and r_idx - 1 > header_row_idx:
-                    if manufacture_col is not None and not data["manufacture_date"]:
-                        data["manufacture_date"] = _date_from_columns(
-                            row, manufacture_col
-                        ) or _date_from_value(
+                    mfg = (
+                        _date_from_columns(row, manufacture_col)
+                        or _date_from_value(
                             row[manufacture_col] if manufacture_col < len(row) else ""
                         )
-                    if best_before_col is not None and not data["best_before_date"]:
-                        data["best_before_date"] = _date_from_columns(
-                            row, best_before_col
-                        ) or _date_from_value(
+                        if manufacture_col is not None
+                        else ""
+                    )
+                    bbd = (
+                        _date_from_columns(row, best_before_col)
+                        or _date_from_value(
                             row[best_before_col] if best_before_col < len(row) else ""
                         )
-                    if lot_col is not None and lot_col < len(row) and row[lot_col]:
-                        lot = str(row[lot_col]).strip()
-                        data["lot_numbers"] = list(
-                            dict.fromkeys([*data["lot_numbers"], lot])
-                        )
-                    if (
-                        description_col is not None
+                        if best_before_col is not None
+                        else ""
+                    )
+                    lot = (
+                        str(row[lot_col]).strip()
+                        if lot_col is not None and lot_col < len(row) and row[lot_col]
+                        else ""
+                    )
+                    quantity = (
+                        _to_float(row[quantity_col])
+                        if quantity_col is not None and quantity_col < len(row)
+                        else None
+                    )
+                    description = (
+                        str(row[description_col]).strip()
+                        if description_col is not None
                         and description_col < len(row)
                         and row[description_col]
-                        and not data["commodity_name"]
+                        else ""
+                    )
+                    if not description:
+                        shelf_ctns = next(
+                            (
+                                _to_float(match.group(1))
+                                for cell in row
+                                if (match := re.search(r"([\d,]+)\s*CTNS", str(cell or ""), re.I))
+                            ),
+                            None,
+                        )
+                        if shelf_ctns is not None:
+                            quantity = shelf_ctns
+
+                    if any((mfg, bbd, lot)) or (
+                        quantity is not None and quantity > 0
                     ):
-                        data["commodity_name"] = str(row[description_col]).strip()
-                    if quantity_col is not None and quantity_col < len(row):
-                        quantity = _to_float(row[quantity_col])
-                        if quantity is not None:
-                            data["quantity_cases"] = quantity
+                        add_lot_row(
+                            data,
+                            lot=lot,
+                            manufacture_date=mfg,
+                            best_before_date=bbd,
+                            quantity_cases=quantity,
+                            description=description,
+                        )
+                        if quantity is not None and quantity > 0:
+                            lot_row_quantity_sum += quantity
+                            has_lot_row_quantity = True
+                        if description and not data["commodity_name"]:
+                            data["commodity_name"] = description
 
                 if "Shelf" in sname:
                     for cell in row:
                         cs = str(cell or "").strip()
-                        m_ctns = re.search(r"([\d,]+)\s*CTNS", cs, re.I)
-                        if m_ctns:
-                            data["quantity_cases"] = _to_float(m_ctns.group(1))
                         m_inv = re.search(r"(EX\d{4}-\d+(?:/MP\d)?)", cs, re.I)
                         if m_inv and not data["invoice_no"]:
                             data["invoice_no"] = m_inv.group(1)
-                        m_container = re.search(r"\b[A-Z]{4}\d{7}\b", cs, re.I)
-                        if m_container:
-                            data["container_no"] = m_container.group(0).upper()
+                        for container_match in re.finditer(
+                            r"\b([A-Z]{4}\d{7})\b", cs, re.I
+                        ):
+                            add_container_seal_pair(
+                                data, container_match.group(1)
+                            )
                         if re.search(r"^Vessel$", cs, re.I):
                             data["vessel_name"] = str(
                                 row[row.index(cell) + 1] or ""
@@ -828,6 +965,9 @@ def parse_excel_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str
                             data["departure_date"] = str(
                                 row[row.index(cell) + 1] or ""
                             ).strip()
+
+        if has_lot_row_quantity and lot_row_quantity_sum > 0:
+            data["quantity_cases"] = round(lot_row_quantity_sum, 2)
 
     if "LOT CODE LIST" in sheets and doc_type == "co_lot_list":
         _parse_lot_code_list(sheets["LOT CODE LIST"], data)

@@ -11,6 +11,14 @@ from typing import Any
 import pymupdf
 from PIL import Image, UnidentifiedImageError
 
+from .common_fields import (
+    SEAL_STOPWORDS,
+    add_container_seal_pair,
+    is_container_number,
+    is_valid_seal,
+    normalize_seal,
+    sync_container_seal_legacy,
+)
 from .models import empty_extracted
 from .ocr import OCRUnavailableError, ocr_image
 
@@ -30,41 +38,7 @@ _MONTHS = {
     "DEC": 12,
 }
 
-_SEAL_STOPWORDS = {
-    "MARKS",
-    "NUMBERS",
-    "SHIPPED",
-    "RECEIVED",
-    "ONBOARD",
-    "BOARD",
-    "DESCRIPTION",
-    "GOODS",
-    "CNTR",
-    "SEAL",
-    "VOYAGE",
-    "VESSEL",
-    "CARTONS",
-    "CARGO",
-    "FCL",
-    "CY",
-    "ONLY",
-    "DRAFT",
-    "NON",
-    "NEGOTIABLE",
-    "AGENT",
-    "SIGNED",
-    "OCEAN",
-    "NETWORK",
-    "EXPRESS",
-    "LIMITED",
-    "TYPE",
-    "MOVEMENT",
-    "NOS",
-    "AND",
-    "THE",
-    "FOR",
-    "WITH",
-}
+_SEAL_STOPWORDS = SEAL_STOPWORDS
 
 
 def _to_float(val: str) -> float | None:
@@ -74,12 +48,7 @@ def _to_float(val: str) -> float | None:
 
 
 def _is_valid_seal(token: str) -> bool:
-    value = token.strip().upper()
-    if not re.fullmatch(r"[A-Z0-9][A-Z0-9-]{4,19}", value):
-        return False
-    if value in _SEAL_STOPWORDS or re.fullmatch(r"\d+", value):
-        return False
-    return any(ch.isalpha() for ch in value) and any(ch.isdigit() for ch in value)
+    return is_valid_seal(token)
 
 
 def _clean_po_number(token: str) -> str:
@@ -165,8 +134,12 @@ def _extract_container_seal_pairs(text: str) -> list[tuple[str, str]]:
     for pattern in patterns:
         for match in re.finditer(pattern, text, re.I):
             container = match.group(1).upper()
-            seal = match.group(2).upper()
-            if _is_valid_seal(seal) and (container, seal) not in pairs:
+            seal = normalize_seal(match.group(2))
+            if (
+                is_container_number(container)
+                and is_valid_seal(seal)
+                and (container, seal) not in pairs
+            ):
                 pairs.append((container, seal))
     return pairs
 
@@ -189,11 +162,7 @@ def _apply_common_document_fields(text: str, data: dict[str, Any]) -> None:
         data["etd"] = etd
 
     for container, seal in _extract_container_seal_pairs(text):
-        if not data["container_no"]:
-            data["container_no"] = container
-        if not data["seal_no"]:
-            data["seal_no"] = seal
-        break
+        add_container_seal_pair(data, container, seal)
 
 
 def _normalize_invoice_date(text: str) -> str:
@@ -313,43 +282,50 @@ def _parse_commercial_invoice(text: str, data: dict[str, Any]) -> None:
     _apply_common_document_fields(text, data)
 
     for container, seal in _extract_container_seal_pairs(text):
-        data["container_no"] = container
-        data["seal_no"] = seal
-        break
+        add_container_seal_pair(data, container, seal)
 
-    if not data["container_no"]:
-        m_container = re.search(
+    if not data.get("container_seal_pairs"):
+        for match in re.finditer(
             r"(?:Container|Cont(?:ainer)?)(?:\s*(?:No\.?|Number|#)\s*[:#-]?\s*|\s*[:#-]\s*)([A-Z]{4}\d{7})",
             text,
             re.I,
-        )
-        if m_container:
-            data["container_no"] = m_container.group(1).upper()
-    if not data["container_no"]:
-        m_container = re.search(r"\b([A-Z]{4}\d{7})\b", text, re.I)
-        if m_container:
-            data["container_no"] = m_container.group(1).upper()
+        ):
+            add_container_seal_pair(data, match.group(1))
+    if not data.get("container_seal_pairs"):
+        for match in re.finditer(r"\b([A-Z]{4}\d{7})\b", text, re.I):
+            add_container_seal_pair(data, match.group(1))
 
-    if not data["seal_no"]:
+    if not any(pair.get("seal_no") for pair in data.get("container_seal_pairs", [])):
         m_seal = re.search(
             r"Seal(?:\s*(?:No\.?|Number|#))?\s*[:#-]\s*([A-Z0-9][A-Z0-9\-]{4,19})",
             text,
             re.I,
         )
-        if m_seal:
-            candidate = m_seal.group(1).upper()
-            if _is_valid_seal(candidate) and not re.fullmatch(
-                r"[A-Z]{4}\d{7}", candidate
-            ):
-                data["seal_no"] = candidate
-    if data["container_no"] and not data["seal_no"]:
-        m_seal = re.search(
-            rf"{re.escape(data['container_no'])}\s*[/-]\s*([A-Z0-9]{{5,20}})",
-            text,
-            re.I,
-        )
         if m_seal and _is_valid_seal(m_seal.group(1)):
-            data["seal_no"] = m_seal.group(1).upper()
+            first_container = next(
+                (
+                    pair["container_no"]
+                    for pair in data.get("container_seal_pairs", [])
+                    if pair.get("container_no")
+                ),
+                "",
+            )
+            if first_container:
+                add_container_seal_pair(data, first_container, m_seal.group(1))
+            elif not data["seal_no"]:
+                data["seal_no"] = normalize_seal(m_seal.group(1))
+    if not any(pair.get("seal_no") for pair in data.get("container_seal_pairs", [])):
+        for pair in list(data.get("container_seal_pairs", [])):
+            container = pair.get("container_no", "")
+            if not container:
+                continue
+            m_seal = re.search(
+                rf"{re.escape(container)}\s*[/-]\s*([A-Z0-9]{{5,20}})",
+                text,
+                re.I,
+            )
+            if m_seal and _is_valid_seal(m_seal.group(1)):
+                add_container_seal_pair(data, container, m_seal.group(1))
 
     m_weights = re.search(
         r"([0-9,]+\.\d{2})\s*\|\s*([0-9,]+\.\d{2})",
@@ -657,60 +633,142 @@ def _normalize_bol_date(raw: str) -> str:
     return raw.strip()
 
 
+_GRID_LABELS = (
+    (("PORT", "OF", "LOADING"), "port_of_loading"),
+    (("PORT", "OF", "DISCHARGE"), "port_of_discharge"),
+    (("PLACE", "OF", "DELIVERY"), "place_of_delivery"),
+)
+
+
+def _group_pdf_lines(words: list[tuple[Any, ...]]) -> list[tuple[float, list[tuple[float, str]]]]:
+    lines: list[tuple[float, list[tuple[float, str]]]] = []
+    for x0, y0, _x1, _y1, word, *_rest in sorted(
+        words, key=lambda item: (round(item[1], 1), item[0])
+    ):
+        text = str(word).strip()
+        if not text:
+            continue
+        if lines and abs(lines[-1][0] - y0) <= 3:
+            lines[-1][1].append((x0, text))
+        else:
+            lines.append((y0, [(x0, text)]))
+    return [(y, sorted(items, key=lambda item: item[0])) for y, items in lines]
+
+
+def _extract_grid_label_fields(words: list[tuple[Any, ...]], data: dict[str, Any]) -> None:
+    lines = _group_pdf_lines(words)
+    for index, (line_y, line_items) in enumerate(lines):
+        tokens = [
+            re.sub(r"[^A-Z]", "", text.upper()) for _x0, text in line_items
+        ]
+        matches: list[tuple[float, float, str]] = []
+        for label_tokens, field in _GRID_LABELS:
+            label_len = len(label_tokens)
+            for start in range(0, max(0, len(tokens) - label_len + 1)):
+                if tuple(tokens[start : start + label_len]) == label_tokens:
+                    start_x = line_items[start][0]
+                    end_x = line_items[start + label_len - 1][0]
+                    matches.append((start_x, end_x, field))
+                    break
+        if not matches:
+            continue
+        matches.sort(key=lambda item: item[0])
+        next_line = next(
+            (
+                (value_y, value_items)
+                for value_y, value_items in lines[index + 1 :]
+                if 0 < value_y - line_y <= 30
+            ),
+            None,
+        )
+        if not next_line:
+            continue
+        _value_y, value_items = next_line
+        for match_index, (start_x, _end_x, field) in enumerate(matches):
+            bound = (
+                matches[match_index + 1][0] - 2
+                if match_index + 1 < len(matches)
+                else start_x + 250
+            )
+            value = " ".join(
+                text
+                for wx0, text in value_items
+                if (start_x - 8) <= wx0 < bound
+            ).strip()
+            if value and not data.get(field):
+                data[field] = value
+                if field == "port_of_discharge" and not data.get("destination"):
+                    data["destination"] = value
+
+
+def _extract_word_container_seal_pairs(
+    words: list[tuple[Any, ...]], data: dict[str, Any]
+) -> None:
+    ordered = sorted(words, key=lambda item: (round(item[1], 1), item[0]))
+    for x0, y0, _x1, _y1, word, *_rest in ordered:
+        raw = str(word).strip().upper()
+        if not raw:
+            continue
+        combined = re.fullmatch(
+            r"([A-Z]{4}\d{7})/([A-Z0-9][A-Z0-9-]{4,19})", raw
+        )
+        if combined:
+            add_container_seal_pair(data, combined.group(1), combined.group(2))
+            continue
+        container_match = re.fullmatch(r"([A-Z]{4}\d{7})/?", raw)
+        if not container_match:
+            continue
+        container = container_match.group(1)
+
+        seal_value = ""
+        same_row = sorted(
+            (
+                (wx0, wtext)
+                for wx0, wy0, _wx1, _wy1, wtext, *_wrest in ordered
+                if abs(wy0 - y0) <= 3
+                and 0 < (wx0 - x0) <= 120
+                and str(wtext).strip() not in {"/", "-"}
+            ),
+            key=lambda item: item[0],
+        )
+        for _wx0, wtext in same_row:
+            candidate = normalize_seal(wtext)
+            if is_valid_seal(candidate):
+                seal_value = candidate
+                break
+
+        if not seal_value:
+            candidates: list[tuple[float, float, str]] = []
+            for wx0, wy0, _wx1, _wy1, wtext, *_wrest in ordered:
+                if not (0 < (wy0 - y0) <= 30):
+                    continue
+                if abs(wx0 - x0) > 30:
+                    continue
+                candidate = normalize_seal(wtext)
+                if is_valid_seal(candidate):
+                    candidates.append((wy0, wx0, candidate))
+            if candidates:
+                candidates.sort(key=lambda item: (item[0], item[1]))
+                seal_value = candidates[0][2]
+
+        add_container_seal_pair(data, container, seal_value)
+
+
 def _extract_bol_from_pdf_words(path: Path, data: dict[str, Any]) -> None:
     try:
         with pymupdf.open(path) as doc:
             if len(doc) == 0:
                 return
-            words = doc[0].get_text("words")
+            pages_words = [page.get_text("words") for page in doc]
     except Exception:
         return
 
-    containers: list[str] = []
-    seals: list[str] = []
-    for x0, y0, _x1, _y1, word, *_ in words:
-        m_c = re.fullmatch(r"([A-Z]{4}\d{7})/?", word.strip().upper())
-        if not m_c:
-            continue
-        c_num = m_c.group(1)
-        if c_num not in containers:
-            containers.append(c_num)
-        # Look for seal on the same horizontal line (CNTR / SEAL) or directly below.
-        same_row = sorted(
-            (
-                (wx0, wtext.strip().upper())
-                for wx0, wy0, _wx1, _wy1, wtext, *_ in words
-                if abs(wy0 - y0) <= 3
-                and wx0 > x0
-                and (wx0 - x0) <= 160
-                and wtext.strip() not in {"/", "-"}
-            ),
-            key=lambda item: item[0],
-        )
-        same_row_seals = [value for _wx0, value in same_row if _is_valid_seal(value)]
-        if same_row_seals:
-            seal_val = same_row_seals[0]
-            if seal_val not in seals:
-                seals.append(seal_val)
-            continue
-        candidates = [
-            (wy0, wtext.strip().upper())
-            for wx0, wy0, _wx1, _wy1, wtext, *_ in words
-            if 0 < (wy0 - y0) <= 25
-            and abs(wx0 - x0) <= 25
-            and _is_valid_seal(wtext.strip().upper())
-        ]
-        if candidates:
-            candidates.sort(key=lambda item: item[0])
-            seal_val = candidates[0][1]
-            if seal_val not in seals:
-                seals.append(seal_val)
+    for words in pages_words:
+        _extract_grid_label_fields(words, data)
+        _extract_word_container_seal_pairs(words, data)
+    sync_container_seal_legacy(data)
 
-    if containers:
-        data["container_no"] = "; ".join(containers)
-    if seals:
-        data["seal_no"] = "; ".join(seals)
-
+    words = pages_words[0]
     # Locate SAILING DATE label and extract the date directly underneath it
     sailing_anchor: tuple[float, float] | None = None
     for i, (x0, y0, _x1, _y1, word, *_rest) in enumerate(words):
@@ -751,11 +809,8 @@ def _parse_fcr(text: str, data: dict[str, Any]) -> None:
         data["po_numbers"] = list(dict.fromkeys(po_tokens))
         data["po_no"] = "; ".join(data["po_numbers"])
 
-    pairs = _extract_container_seal_pairs(text)
-    if pairs:
-        data["container_no"] = pairs[0][0]
-        data["seal_no"] = pairs[0][1]
-
+    for container, seal in _extract_container_seal_pairs(text):
+        add_container_seal_pair(data, container, seal)
     vessel = _extract_label_value(text, r"VESSEL/VEHICLE")
     voyage = _extract_label_value(text, r"VOYAGE/TRIP")
     means = " ".join(part for part in (vessel, voyage) if part).strip()
@@ -808,10 +863,8 @@ def _parse_telex_hbl(text: str, pages: list[str] | None, data: dict[str, Any]) -
                 page_text = pages[1]
     combined = f"{text}\n{page_text}"
 
-    pairs = _extract_container_seal_pairs(combined)
-    if pairs:
-        data["container_no"] = pairs[0][0]
-        data["seal_no"] = pairs[0][1]
+    for container, seal in _extract_container_seal_pairs(combined):
+        add_container_seal_pair(data, container, seal)
 
     po_tokens = _collect_po_tokens(combined)
     if po_tokens:
@@ -899,19 +952,20 @@ def _parse_bol(text: str, data: dict[str, Any], pages: list[str] | None = None) 
                 chosen = dates[1] if len(dates) >= 2 else dates[0]
                 data["departure_date"] = _normalize_bol_date(chosen)
     if "HO CHI MINH" in text.upper() or "SAIGON" in text.upper():
-        data["port_of_loading"] = "HO CHI MINH CITY"
-    if "SHEKOU" in text.upper():
-        data["port_of_discharge"] = "SHEKOU"
-        data["place_of_delivery"] = "SHEKOU"
-        data["destination"] = "SHEKOU"
-    elif "MONTREAL" in text.upper():
-        data["port_of_discharge"] = "MONTREAL, CANADA"
-        data["place_of_delivery"] = "MONTREAL, CANADA"
-        data["destination"] = "MONTREAL, CANADA"
-    elif "VANCOUVER" in text.upper():
-        data["port_of_discharge"] = "VANCOUVER, CANADA"
-        data["place_of_delivery"] = "VANCOUVER, CANADA"
-        data["destination"] = "VANCOUVER, CANADA"
+        data["port_of_loading"] = data["port_of_loading"] or "HO CHI MINH CITY"
+    if not data["port_of_discharge"]:
+        if "SHEKOU" in text.upper():
+            data["port_of_discharge"] = "SHEKOU"
+            data["place_of_delivery"] = "SHEKOU"
+            data["destination"] = "SHEKOU"
+        elif "MONTREAL" in text.upper():
+            data["port_of_discharge"] = "MONTREAL, CANADA"
+            data["place_of_delivery"] = "MONTREAL, CANADA"
+            data["destination"] = "MONTREAL, CANADA"
+        elif "VANCOUVER" in text.upper():
+            data["port_of_discharge"] = "VANCOUVER, CANADA"
+            data["place_of_delivery"] = "VANCOUVER, CANADA"
+            data["destination"] = "VANCOUVER, CANADA"
     if not data["vessel_name"]:
         m_ves_line = re.search(
             r"\b(YM\s+WIND\s+\w+|MSC\s+ROMA\s+\w+|ONE\s+MILLAU\s+\w+)\b", text, re.I
@@ -927,43 +981,48 @@ def _parse_bol(text: str, data: dict[str, Any], pages: list[str] | None = None) 
         if m_onboard:
             data["departure_date"] = m_onboard.group(1).strip()
 
-    containers = [
-        value.strip()
-        for value in re.split(r"[;,]", data["container_no"])
-        if re.fullmatch(r"[A-Z]{4}\d{7}", value.strip())
-    ]
-    seals = [
-        value.strip()
-        for value in re.split(r"[;,]", data["seal_no"])
-        if _is_valid_seal(value.strip())
-    ]
-    if not containers:
-        containers = list(dict.fromkeys(re.findall(r"\b([A-Z]{4}\d{7})\b", text)))
-    if not seals:
-        line_seals = re.findall(
-            r"\b[A-Z]{4}\d{7}/[^\n]*\n\s*([A-Z0-9\-]{5,20})\b",
-            text,
+    line_pair_pattern = (
+        r"\b([A-Z]{4}\d{7})\s*/[^\n]*\n\s*/?([A-Z0-9][A-Z0-9-]{4,19})\b"
+    )
+    if not data.get("container_seal_pairs"):
+        pairs_by_container: dict[str, str] = {}
+        for match in re.finditer(line_pair_pattern, text):
+            container = match.group(1).upper()
+            seal = normalize_seal(match.group(2))
+            if is_valid_seal(seal) and container not in pairs_by_container:
+                pairs_by_container[container] = seal
+        for container, seal in _extract_container_seal_pairs(text):
+            if container not in pairs_by_container:
+                pairs_by_container[container] = seal
+        text_containers = list(
+            dict.fromkeys(re.findall(r"\b([A-Z]{4}\d{7})\b", text))
         )
-        seals.extend(s for s in dict.fromkeys(line_seals) if _is_valid_seal(s))
-    for container, seal in _extract_container_seal_pairs(text):
-        if container not in containers:
-            containers.append(container)
-        if seal not in seals:
-            seals.append(seal)
-    if containers:
-        data["container_no"] = "; ".join(dict.fromkeys(containers))
-    if seals:
-        data["seal_no"] = "; ".join(dict.fromkeys(seals))
+        if text_containers:
+            for container in text_containers:
+                add_container_seal_pair(
+                    data, container, pairs_by_container.get(container, "")
+                )
+        else:
+            for container, seal in pairs_by_container.items():
+                add_container_seal_pair(data, container, seal)
+    else:
+        for container, seal in _extract_container_seal_pairs(text):
+            add_container_seal_pair(data, container, seal)
+        for match in re.finditer(line_pair_pattern, text):
+            add_container_seal_pair(data, match.group(1), match.group(2))
+    sync_container_seal_legacy(data)
     m_pal = re.search(r"(\d+)\s*PALLET", text, re.I)
     if m_pal:
         data["pallet_count"] = int(m_pal.group(1))
     m_pkg = re.search(r"\b[A-Z]{4}\d{7}/\s*([\d,]+)", text, re.I)
     if not m_pkg:
-        m_pkg = re.search(r"([\d,]+)\s*(?:CARTONS|CTNS|BAGS|CASES)", text, re.I)
+        m_pkg = re.search(r"([\d,]+)\s*(?:CARTONS?|CTNS?|BAGS?|CASES?)\b", text, re.I)
     if m_pkg:
         data["quantity_cases"] = _to_float(m_pkg.group(1))
     m_gw = re.search(
-        r"\bCASE\b.{0,300}?([\d,]+\.\d+)\s+([\d,]+\.\d+)", text, re.I | re.S
+        r"\b(?:CASES?|CARTONS?|CTNS?|BAGS?)\b.{0,300}?([\d,]+\.\d+)\s+([\d,]+\.\d+)",
+        text,
+        re.I | re.S,
     )
     if m_gw:
         data["gross_weight_kg"] = _to_float(m_gw.group(1))
@@ -1074,19 +1133,16 @@ def _parse_packing_table(text: str, data: dict[str, Any]) -> None:
 def _parse_packing_list(text: str, data: dict[str, Any]) -> None:
     _parse_commercial_invoice(text, data)
     _parse_packing_table(text, data)
-    pairs = _extract_container_seal_pairs(text)
-    if pairs:
-        data["container_no"] = pairs[0][0]
-        data["seal_no"] = pairs[0][1]
+    for container, seal in _extract_container_seal_pairs(text):
+        add_container_seal_pair(data, container, seal)
 
 
 def _parse_coa(text: str, data: dict[str, Any]) -> None:
     m_inv = re.search(r"\b(EX\d{4}-\d+(?:/MP\d+)?)\b", text, re.I)
     if m_inv:
         data["invoice_no"] = m_inv.group(1).upper()
-    m_c = re.search(r"\b([A-Z]{4}\d{7})\b", text)
-    if m_c:
-        data["container_no"] = m_c.group(1).upper()
+    for m_c in re.finditer(r"\b([A-Z]{4}\d{7})\b", text):
+        add_container_seal_pair(data, m_c.group(1))
     m_buy = re.search(r"APPLICANT/BUYER:\s*\n?\s*([^\n]+)", text, re.I)
     if m_buy:
         data["buyer_name"] = m_buy.group(1).strip()

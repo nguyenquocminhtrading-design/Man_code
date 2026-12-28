@@ -3,14 +3,26 @@
 from io import BytesIO
 
 import openpyxl
+import pymupdf
 import pytest
 from docx import Document
 from PIL import Image
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from audit_engine import _check_fuzzy, _check_group, run_phase
-from parsers import docx_parser, guess_doc_type, ocr, pdf_parser
+from audit_engine import (
+    _check_container_seal,
+    _check_fuzzy,
+    _check_group,
+    run_phase,
+)
+from parsers import (
+    docx_parser,
+    guess_doc_type,
+    ocr,
+    parse_excel_document,
+    pdf_parser,
+)
 from parsers.models import empty_extracted
 from parsers.ocr import OCRUnavailableError
 from main import app
@@ -533,6 +545,238 @@ def test_bol_parses_wrapped_seals_sailing_date_and_generic_vessel() -> None:
     assert data["seal_no"] == "EMCDAE0295; EMCDAE1855"
     assert data["departure_date"] == "25/12/2026"
     assert data["vessel_name"] == "EVER WARM 1771-019N"
+
+
+def test_bbd_multiple_rows_are_summed_and_match_report_quantity(tmp_path) -> None:
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.title = "Sheet4"
+    for _ in range(5):
+        sheet.append([])
+    sheet.append(
+        [
+            None,
+            None,
+            "GACC Registration NO.",
+            "WM SAP NO.",
+            None,
+            "Description of Goods",
+            "Vendor Pack Sold",
+            "Units Sold ",
+            "Manufacture Date",
+            None,
+            None,
+            "Best Before Date",
+            None,
+            None,
+            "Lot/Batch",
+        ]
+    )
+    sheet.append(
+        [
+            None,
+            None,
+            "",
+            "",
+            None,
+            "",
+            "",
+            "",
+            "YYYY",
+            "MM",
+            "DD",
+            "YYYY",
+            "MM",
+            "DD",
+            "",
+        ]
+    )
+    for lot in ("63520601", "63520602"):
+        sheet.append(
+            [
+                None,
+                None,
+                "",
+                "",
+                None,
+                "Pistachios 1.13kg*10",
+                "1,176.00",
+                "11,760",
+                "2026",
+                "12",
+                "18",
+                "2027",
+                "12",
+                "17",
+                lot,
+            ]
+        )
+    sheet.append([None, None, "Date:", "23/DEC/2026"])
+    path = tmp_path / "BBD.xlsx"
+    workbook.save(path)
+
+    data, status, _ = parse_excel_document("co_lot_list", path)
+    assert status == "OK"
+    assert data["quantity_cases"] == 2352
+    assert data["lot_numbers"] == ["63520601", "63520602"]
+    assert len(data["lot_rows"]) == 2
+    assert {row["lot"] for row in data["lot_rows"]} == {"63520601", "63520602"}
+
+    report_doc = {
+        "filename": "Report50001.docx",
+        "filenames": ["Report50001.docx"],
+        "extracted": {
+            "manufacture_date": "2026-12-18",
+            "quantity_cases": 2352,
+        },
+    }
+    bbd_doc = {
+        "filename": "BBD.xlsx",
+        "filenames": ["BBD.xlsx"],
+        "extracted": data,
+        "documents": [{"filename": "BBD.xlsx", "extracted": data}],
+    }
+    checks, _ = run_phase(
+        4,
+        {"doc_report": report_doc, "co_lot_list": bbd_doc},
+        {"partner_id": "sam"},
+    )
+    checks_by_id = {check["id"]: check for check in checks}
+    assert checks_by_id["4.2"]["status"] == "PASS"
+    assert "Qty=2352" in checks_by_id["4.2"]["giá_trị_A"]
+    assert "Qty=2352" in checks_by_id["4.2"]["giá_trị_B"]
+
+
+def test_excel_pack_invoice_sums_cartons_rows_and_accepts_cartons_header(
+    tmp_path,
+) -> None:
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.title = "Pack-Inv 1"
+    sheet.append(["No.: EX2612-119/MP3"])
+    sheet.append(["Contract No.:", "IPO26110500057"])
+    sheet.append(
+        [
+            "No.",
+            "Description of goods",
+            None,
+            None,
+            "Number of cartons",
+            "WEIGHT",
+            None,
+            "Unit Price",
+            "Total Amount",
+        ]
+    )
+    sheet.append(
+        [None, None, None, None, None, "Net.W", "Gross.W", "USD/carton", "USD"]
+    )
+    for _ in range(2):
+        sheet.append(
+            [
+                1,
+                "Member's Mark Roasted and Salted Pistachios 1.13kg*10",
+                "91080121-SAM-26",
+                "10/1.13kg",
+                1176,
+                13288.8,
+                14406,
+                186,
+                218736,
+            ]
+        )
+    sheet.append(["Total", None, None, None, 2352, 26577.6, 28812, None, 437472])
+    path = tmp_path / "Contract.xlsx"
+    workbook.save(path)
+
+    data, status, _ = parse_excel_document("excel_inv_pl", path)
+    assert status == "OK"
+    assert data["quantity_cases"] == 2352
+    assert data["unit_price"] == 186
+    assert data["total_amount"] == 437472
+    assert data["net_weight_kg"] == 26577.6
+    assert data["gross_weight_kg"] == 28812
+    assert "Pistachios" in data["commodity_name"]
+
+
+def test_multi_container_seal_pairs_are_extracted_and_compared_as_sets(
+    tmp_path,
+) -> None:
+    words = [
+        (56, 351, 110, 359, "EITU8011957", 0, 0, 0),
+        (56, 363, 110, 371, "/EMCHDM6935", 0, 0, 1),
+        (56, 374.6, 110, 382.6, "EGSU8129264", 0, 0, 2),
+        (56, 386.3, 110, 394.3, "/EMCHDM5425", 0, 0, 3),
+    ]
+    word_data = empty_extracted()
+    pdf_parser._extract_word_container_seal_pairs(words, word_data)
+    assert word_data["container_no"] == "EITU8011957; EGSU8129264"
+    assert word_data["seal_no"] == "EMCHDM6935; EMCHDM5425"
+    assert word_data["container_seal_pairs"] == [
+        {"container_no": "EITU8011957", "seal_no": "EMCHDM6935"},
+        {"container_no": "EGSU8129264", "seal_no": "EMCHDM5425"},
+    ]
+
+    pdf_path = tmp_path / "BOL.pdf"
+    pdf = pymupdf.open()
+    page = pdf.new_page(width=612, height=792)
+    for x, y, text in (
+        (55, 287, "PLACE OF RECEIPT"),
+        (173, 287, "PORT OF LOADING"),
+        (291, 287, "PORT OF DISCHARGE"),
+        (409, 287, "PLACE OF DELIVERY"),
+        (56, 299, "HO CHI MINH CITY"),
+        (174, 299, "HO CHI MINH CITY"),
+        (292, 299, "SHANGHAI"),
+        (410, 299, "SHANGHAI"),
+        (56, 359, "EITU8011957"),
+        (56, 371, "/EMCHDM6935"),
+        (56, 382, "EGSU8129264"),
+        (56, 394, "/EMCHDM5425"),
+    ):
+        page.insert_text((x, y), text, fontsize=6)
+    pdf.save(pdf_path)
+    pdf.close()
+
+    parsed, status, _ = pdf_parser.parse_pdf_document("bol", pdf_path)
+    assert status == "OK"
+    assert parsed["port_of_discharge"] == "SHANGHAI"
+    assert parsed["container_seal_pairs"] == [
+        {"container_no": "EITU8011957", "seal_no": "EMCHDM6935"},
+        {"container_no": "EGSU8129264", "seal_no": "EMCHDM5425"},
+    ]
+
+    doc_a = {
+        **empty_extracted(),
+        "container_no": "EGSU8129264; EITU8011957",
+        "seal_no": "EMCHDM5425; EMCHDM6935",
+        "container_seal_pairs": [
+            {"container_no": "EGSU8129264", "seal_no": "EMCHDM5425"},
+            {"container_no": "EITU8011957", "seal_no": "EMCHDM6935"},
+        ],
+    }
+    doc_b = {
+        **empty_extracted(),
+        "container_no": "EITU8011957; EGSU8129264",
+        "seal_no": "EMCHDM6935; EMCHDM5425",
+        "container_seal_pairs": [
+            {"container_no": "EITU8011957", "seal_no": "EMCHDM6935"},
+            {"container_no": "EGSU8129264", "seal_no": "EMCHDM5425"},
+        ],
+    }
+    check_pass = _check_container_seal("1.4", doc_a, doc_b, "test")
+    assert check_pass["status"] == "PASS"
+
+    swapped = {
+        **doc_b,
+        "container_seal_pairs": [
+            {"container_no": "EITU8011957", "seal_no": "EMCHDM5425"},
+            {"container_no": "EGSU8129264", "seal_no": "EMCHDM6935"},
+        ],
+    }
+    check_fail = _check_container_seal("1.4", doc_a, swapped, "test")
+    assert check_fail["status"] == "FAIL"
+    assert "Seal" in check_fail["nguyên_nhân"]
 
 
 def test_phase_three_uses_fifty_percent_fuzzy_threshold_and_override() -> None:

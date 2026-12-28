@@ -11,6 +11,7 @@ import docx
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from PIL import Image, UnidentifiedImageError
 
+from .common_fields import add_container_seal_pair, is_valid_seal, normalize_seal
 from .models import empty_extracted
 from .ocr import OCRUnavailableError, ocr_image
 
@@ -132,21 +133,29 @@ def _parse_contract_fields(text: str, data: dict[str, Any]) -> None:
         m_gw = re.search(r"(?:G\.?\s*W\.?|Gross\s*Weight)\s*[:\-]?\s*([\d,]+(?:\.\d+)?)", text, re.I)
         if m_gw:
             data["gross_weight_kg"] = _to_float(m_gw.group(1))
-    if not data["container_no"]:
-        m_container = re.search(r"(?:Cont(?:ainer)?\s*No\.?|Cont\s*No)\s*[:\-]?\s*([A-Z]{4}\d{7})", text, re.I)
-        if m_container:
-            data["container_no"] = m_container.group(1).upper()
-    if not data["seal_no"]:
+    if not data.get("container_seal_pairs"):
+        for m_container in re.finditer(
+            r"(?:Cont(?:ainer)?\s*No\.?|Cont\s*No)\s*[:\-]?\s*([A-Z]{4}\d{7})",
+            text,
+            re.I,
+        ):
+            add_container_seal_pair(data, m_container.group(1))
+    if not any(pair.get("seal_no") for pair in data.get("container_seal_pairs", [])):
         m_seal = re.search(r"Seal\s*No\.?\s*[:\-]?\s*([A-Z0-9\-]+)", text, re.I)
-        if m_seal:
-            seal_candidate = m_seal.group(1).upper()
-            placeholder_values = {"DESCRIPTION", "N/A", "NA", "NONE", "N/M", "TBD"}
-            if (
-                seal_candidate not in placeholder_values
-                and any(character.isdigit() for character in seal_candidate)
-                and not seal_candidate.startswith("DESC")
-            ):
-                data["seal_no"] = seal_candidate
+        if m_seal and is_valid_seal(m_seal.group(1)):
+            candidate = normalize_seal(m_seal.group(1))
+            first_container = next(
+                (
+                    pair["container_no"]
+                    for pair in data.get("container_seal_pairs", [])
+                    if pair.get("container_no")
+                ),
+                "",
+            )
+            if first_container:
+                add_container_seal_pair(data, first_container, candidate)
+            elif not data["seal_no"]:
+                data["seal_no"] = candidate
 
     # Commodity & numeric table: Member's Mark ... | 21,621.60 | 3,276.00 | 77.40 | 253,562.40
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
@@ -213,47 +222,51 @@ def _parse_commercial_invoice_section(text: str, data: dict[str, Any]) -> None:
                 if month:
                     data["invoice_date"] = f"{slash_date.group(3)}-{month:02d}-{int(slash_date.group(1)):02d}"
 
-    if not data["container_no"]:
-        match = re.search(
-            r"(?:CONTAINER|CONT(?:AINER)?)(?:\s*(?:No\.?|Number|#))?\s*[:\-]?\s*([A-Z]{4}\d{7})",
-            commercial_text,
-            re.I,
-        )
-        if match:
-            data["container_no"] = match.group(1).upper()
+    for match in re.finditer(
+        r"(?:CONTAINER|CONT(?:AINER)?)(?:\s*(?:No\.?|Number|#))?\s*[:\-]?\s*([A-Z]{4}\d{7})",
+        commercial_text,
+        re.I,
+    ):
+        add_container_seal_pair(data, match.group(1))
 
-    if not data["seal_no"]:
+    if not any(pair.get("seal_no") for pair in data.get("container_seal_pairs", [])):
         match = re.search(
             r"SEAL(?:\s*(?:No\.?|Number|#))?\s*[:\-]?\s*([A-Z0-9][A-Z0-9\-]{4,19})",
             commercial_text,
             re.I,
         )
-        if match:
-            seal_candidate = match.group(1).upper()
-            if seal_candidate not in {"DESCRIPTION", "N/A", "NA", "NONE", "N/M", "TBD"}:
-                data["seal_no"] = seal_candidate
+        if match and is_valid_seal(match.group(1)):
+            candidate = normalize_seal(match.group(1))
+            first_container = next(
+                (
+                    pair["container_no"]
+                    for pair in data.get("container_seal_pairs", [])
+                    if pair.get("container_no")
+                ),
+                "",
+            )
+            if first_container:
+                add_container_seal_pair(data, first_container, candidate)
+            elif not data["seal_no"]:
+                data["seal_no"] = candidate
 
 
 def _parse_packing_and_container_fields(text: str, data: dict[str, Any]) -> None:
-    if not data["container_no"] or not data["seal_no"]:
-        pair_match = re.search(
-            r"\b([A-Z]{4}\d{7})\s*/\s*([A-Z0-9][A-Z0-9\-]{4,19})\b",
-            text,
-            re.I,
-        )
-        if pair_match:
-            data["container_no"] = pair_match.group(1).upper()
-            data["seal_no"] = pair_match.group(2).upper()
+    for pair_match in re.finditer(
+        r"\b([A-Z]{4}\d{7})\s*/\s*([A-Z0-9][A-Z0-9\-]{4,19})\b",
+        text,
+        re.I,
+    ):
+        add_container_seal_pair(data, pair_match.group(1), pair_match.group(2))
 
-    if not data["container_no"]:
-        container_match = re.search(
+    if not data.get("container_seal_pairs"):
+        for container_match in re.finditer(
             r"(?:Con['’]?t(?:ainer)?|Container)\s*No\.?\s*/?\s*Seal\s*No\.?"
             r".*?\b([A-Z]{4}\d{7})\b",
             text,
             re.I | re.S,
-        )
-        if container_match:
-            data["container_no"] = container_match.group(1).upper()
+        ):
+            add_container_seal_pair(data, container_match.group(1))
 
 
 def parse_docx_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str, str]:

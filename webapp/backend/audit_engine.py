@@ -8,6 +8,11 @@ from typing import Any
 
 from rapidfuzz import fuzz
 
+from parsers.common_fields import (
+    is_container_number,
+    is_valid_seal,
+    normalize_seal,
+)
 from parsers.models import DOC_TYPES
 from partner_profiles import get_partner_active_phase_nums, get_partner_profile
 
@@ -462,6 +467,135 @@ def _check_exact(
     )
 
 
+def _multi_value_tokens(value: Any) -> list[str]:
+    return list(
+        dict.fromkeys(
+            token.strip().upper()
+            for token in re.split(r"[;,|\n]+", str(value or ""))
+            if token.strip()
+        )
+    )
+
+
+def _container_seal_parts(data: dict[str, Any]) -> dict[str, Any]:
+    pairs: list[tuple[str, str]] = []
+    for item in data.get("container_seal_pairs") or []:
+        if not isinstance(item, dict):
+            continue
+        container = str(item.get("container_no") or "").strip().upper()
+        seal = normalize_seal(item.get("seal_no"))
+        if container and is_container_number(container):
+            pairs.append((container, seal if is_valid_seal(seal) else ""))
+
+    containers = [container for container, _seal in pairs]
+    if not containers:
+        containers = [
+            token
+            for token in _multi_value_tokens(data.get("container_no"))
+            if is_container_number(token)
+        ]
+    seals = [seal for _container, seal in pairs if seal]
+    if not seals:
+        seals = [
+            token
+            for token in _multi_value_tokens(data.get("seal_no"))
+            if is_valid_seal(token)
+        ]
+    pair_map = {container: seal for container, seal in pairs if seal}
+    has_complete_pairs = bool(pair_map) and set(pair_map) == set(containers)
+    return {
+        "containers": list(dict.fromkeys(containers)),
+        "seals": list(dict.fromkeys(seals)),
+        "pair_map": pair_map,
+        "has_complete_pairs": has_complete_pairs,
+    }
+
+
+def _container_seal_display(data: dict[str, Any], parts: dict[str, Any]) -> str:
+    container_text = _norm(data.get("container_no")) or "; ".join(
+        parts["containers"]
+    )
+    seal_text = _norm(data.get("seal_no")) or "; ".join(parts["seals"])
+    return _compose_labeled([("CNTR", container_text), ("SEAL", seal_text)])
+
+
+def _check_container_seal(
+    cid: str,
+    data_a: dict[str, Any],
+    data_b: dict[str, Any],
+    evidence: str,
+    source_truth: str = "PO khách / Contract",
+    risk: str = "Cao",
+) -> dict[str, Any]:
+    parts_a = _container_seal_parts(data_a)
+    parts_b = _container_seal_parts(data_b)
+    text_a = _container_seal_display(data_a, parts_a)
+    text_b = _container_seal_display(data_b, parts_b)
+    if not text_a or not text_b:
+        return _make_check(
+            cid,
+            "THIẾU",
+            text_a,
+            text_b,
+            "0%",
+            evidence,
+            "Bổ sung dữ liệu Container/Seal còn thiếu từ chứng từ gốc.",
+            "Chứng từ chưa có Container/Seal hoặc parser chưa trích xuất được.",
+            f"Kiểm tra bản gốc {source_truth} và cập nhật Container/Seal.",
+            source_truth,
+            risk,
+        )
+
+    containers_a, containers_b = set(parts_a["containers"]), set(parts_b["containers"])
+    seals_a, seals_b = set(parts_a["seals"]), set(parts_b["seals"])
+    issues: list[str] = []
+    if containers_a != containers_b:
+        missing_b = sorted(containers_a - containers_b)
+        missing_a = sorted(containers_b - containers_a)
+        detail = []
+        if missing_b:
+            detail.append(f"thiếu ở vế B: {', '.join(missing_b)}")
+        if missing_a:
+            detail.append(f"thiếu ở vế A: {', '.join(missing_a)}")
+        issues.append("Container lệch (" + "; ".join(detail) + ")")
+    if seals_a != seals_b:
+        missing_b = sorted(seals_a - seals_b)
+        missing_a = sorted(seals_b - seals_a)
+        detail = []
+        if missing_b:
+            detail.append(f"thiếu ở vế B: {', '.join(missing_b)}")
+        if missing_a:
+            detail.append(f"thiếu ở vế A: {', '.join(missing_a)}")
+        issues.append("Seal lệch (" + "; ".join(detail) + ")")
+    if parts_a["has_complete_pairs"] and parts_b["has_complete_pairs"]:
+        for container in sorted(
+            set(parts_a["pair_map"]) & set(parts_b["pair_map"])
+        ):
+            if parts_a["pair_map"][container] != parts_b["pair_map"][container]:
+                issues.append(
+                    f"Seal của container {container} lệch: "
+                    f"A={parts_a['pair_map'][container]}, "
+                    f"B={parts_b['pair_map'][container]}"
+                )
+
+    ok = not issues
+    return _make_check(
+        cid,
+        "PASS" if ok else "FAIL",
+        text_a,
+        text_b,
+        "100%" if ok else f"{_fuzzy_score(text_a, text_b)}%",
+        evidence,
+        "Khớp tuyệt đối."
+        if ok
+        else "Sai lệch Container/Seal; điều chỉnh theo nguồn gốc.",
+        "" if ok else "; ".join(issues) + ".",
+        "" if ok else f"Sửa lại theo đúng {source_truth}: '{text_a}'.",
+        source_truth,
+        risk,
+    )
+
+
 def _check_fuzzy(
     cid: str,
     val_a: Any,
@@ -661,20 +795,10 @@ def run_phase(
             docs_by_type, "invoice", "bol"
         )
         checks.append(
-            _check_exact(
+            _check_container_seal(
                 "1.4",
-                _compose_labeled(
-                    [
-                        ("CNTR", commercial_invoice.get("container_no")),
-                        ("SEAL", commercial_invoice.get("seal_no")),
-                    ]
-                ),
-                _compose_labeled(
-                    [
-                        ("CNTR", bol.get("container_no")),
-                        ("SEAL", bol.get("seal_no")),
-                    ]
-                ),
+                commercial_invoice,
+                bol,
                 "Commercial Invoice ↔ BOL (Container & Seal)",
                 "Commercial Invoice",
                 "Cao",
@@ -895,31 +1019,15 @@ def run_phase(
             "invoice",
         )
         checks.append(
-            _check_exact(
+            _check_container_seal(
                 "4.2",
-                _compose_labeled(
-                    [
-                        ("CNTR", bol.get("container_no")),
-                        ("SEAL", bol.get("seal_no")),
-                    ]
-                ),
-                _compose_labeled(
-                    [
-                        (
-                            "CNTR",
-                            contract.get("container_no") or bol.get("container_no"),
-                        ),
-                        (
-                            "SEAL",
-                            contract.get("seal_no") or bol.get("seal_no"),
-                        ),
-                    ]
-                ),
-                "BOL ↔ Excel Invoice-PL (Container & Seal)",
+                excel_pack,
+                bol,
+                "Excel Invoice-PL ↔ BOL (Container & Seal)",
                 "BOL",
             )
         )
-        check_sources["4.2"] = (contract_files, bol_files, "contract", "bol")
+        check_sources["4.2"] = (excel_pack_files, bol_files, "excel_packing", "bol")
         # (Mục 4.3 trùng mô tả hàng với Phase 2.3 nên đã lược bỏ)
         po, po_files, _ = _resolve_role(docs_by_type, "po")
         quantity_a = excel_pack.get("quantity_cases")
@@ -979,7 +1087,19 @@ def run_phase(
             docs_by_type, "excel_packing"
         )
 
-        lot_mfg = lot_list.get("manufacture_date", "")
+        lot_rows = lot_list.get("lot_rows") or []
+        lot_row_mfg_dates = sorted(
+            {
+                str(row.get("manufacture_date") or "").strip()
+                for row in lot_rows
+                if isinstance(row, dict) and row.get("manufacture_date")
+            }
+        )
+        lot_mfg = (
+            "; ".join(lot_row_mfg_dates)
+            if len(lot_row_mfg_dates) > 1
+            else lot_list.get("manufacture_date", "")
+        )
         report_mfg = report_src.get("manufacture_date", "")
         if report_mfg and lot_mfg:
             checks.append(
@@ -1322,6 +1442,30 @@ def _check_group(
         if mode == "set":
             a_val = sorted(set(raw_a or []))
             b_val = sorted(set(raw_b or []))
+            text_a = ", ".join(a_val)
+            text_b = ", ".join(b_val)
+            missing = not a_val or not b_val
+            if missing:
+                score = 0.0
+                matched = False
+            else:
+                matched = a_val == b_val
+                score = 100.0 if matched else 0.0
+        elif mode == "token_set":
+            a_val = sorted(
+                set(
+                    token.strip().upper()
+                    for token in re.split(r"[;,|\n]+", _norm(raw_a))
+                    if token.strip()
+                )
+            )
+            b_val = sorted(
+                set(
+                    token.strip().upper()
+                    for token in re.split(r"[;,|\n]+", _norm(raw_b))
+                    if token.strip()
+                )
+            )
             text_a = ", ".join(a_val)
             text_b = ", ".join(b_val)
             missing = not a_val or not b_val
@@ -1795,7 +1939,7 @@ def _run_partner_phase(
                                 "label": "Seal No",
                                 "a": packing.get("seal_no"),
                                 "b": bol.get("seal_no"),
-                                "mode": "exact",
+                                "mode": "token_set",
                             },
                             {
                                 "label": "PO Number",
@@ -1838,20 +1982,10 @@ def _run_partner_phase(
             docs_by_type, "excel_packing"
         )
         checks.append(
-            _check_exact(
+            _check_container_seal(
                 "4.1",
-                _compose_labeled(
-                    [
-                        ("CNTR", packing.get("container_no")),
-                        ("SEAL", packing.get("seal_no")),
-                    ]
-                ),
-                _compose_labeled(
-                    [
-                        ("CNTR", bol.get("container_no")),
-                        ("SEAL", bol.get("seal_no")),
-                    ]
-                ),
+                packing,
+                bol,
                 "Packing List / Excel ↔ BOL / HBL / FCR (Container & Seal)",
                 "BOL / HBL / FCR",
             )

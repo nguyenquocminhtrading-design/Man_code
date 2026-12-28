@@ -658,10 +658,34 @@ def run_single_phase(
         extracted = current.get("extracted", {}).copy()
         for key, value in doc.get("extracted", {}).items():
             if value not in (None, "", [], {}):
-                if key in ("lot_numbers", "po_numbers"):
-                    extracted[key] = list(
-                        dict.fromkeys([*extracted.get(key, []), *value])
-                    )
+                if key in (
+                    "lot_numbers",
+                    "po_numbers",
+                    "container_seal_pairs",
+                    "lot_rows",
+                ):
+                    existing_items = extracted.get(key, [])
+                    merged_items: list[Any] = []
+                    for item in [*existing_items, *value]:
+                        if item not in merged_items:
+                            merged_items.append(item)
+                    extracted[key] = merged_items
+                elif (
+                    key in ("container_no", "seal_no")
+                    and extracted.get(key)
+                    and value not in str(extracted["container_no" if key == "container_no" else "seal_no"])
+                ):
+                    parts = [
+                        part.strip()
+                        for part in str(extracted[key]).split(";")
+                        if part.strip()
+                    ]
+                    for part in [
+                        part.strip() for part in str(value).split(";") if part.strip()
+                    ]:
+                        if part not in parts:
+                            parts.append(part)
+                    extracted[key] = "; ".join(parts)
                 elif (
                     key == "po_no"
                     and extracted.get("po_no")

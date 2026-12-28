@@ -70,11 +70,65 @@ const FIELD_LABELS: Record<string, string> = {
   departure_date: 'Ngày khởi hành',
   container_no: 'Container',
   seal_no: 'Seal',
+  container_seal_pairs: 'Container / Seal',
   lot_numbers: 'Lot',
+  lot_rows: 'Chi tiết lot',
   manufacture_date: 'Ngày sản xuất',
   best_before_date: 'Hạn sử dụng',
   phyto_item_name: 'Tên hàng trên Phyto',
 };
+
+function formatExtractedValue(key: string, value: unknown): string {
+  if (key === 'container_seal_pairs' && Array.isArray(value)) {
+    return value
+      .map((item) => {
+        if (typeof item !== 'object' || item === null) return String(item);
+        const pair = item as { container_no?: string; seal_no?: string };
+        return [pair.container_no, pair.seal_no].filter(Boolean).join(' / ');
+      })
+      .join('; ');
+  }
+  if (key === 'lot_rows' && Array.isArray(value)) {
+    return value
+      .map((item) => {
+        if (typeof item !== 'object' || item === null) return String(item);
+        const row = item as {
+          lot?: string;
+          quantity_cases?: number | null;
+          manufacture_date?: string;
+          best_before_date?: string;
+        };
+        return [
+          row.lot,
+          row.quantity_cases != null ? `${row.quantity_cases} thùng` : '',
+          [row.manufacture_date, row.best_before_date].filter(Boolean).join(' → '),
+        ]
+          .filter(Boolean)
+          .join(': ');
+      })
+      .join('; ');
+  }
+  if (key === 'bol_table_rows' && Array.isArray(value)) {
+    return value
+      .map((item) => {
+        if (typeof item !== 'object' || item === null) return String(item);
+        const row = item as {
+          mark_number?: string;
+          number_of_packages?: number | null;
+          gross_weight?: number | null;
+        };
+        return [
+          row.mark_number,
+          row.number_of_packages != null ? `${row.number_of_packages} kiện` : '',
+          row.gross_weight != null ? `${row.gross_weight} kg` : '',
+        ]
+          .filter(Boolean)
+          .join(' / ');
+      })
+      .join('; ');
+  }
+  return Array.isArray(value) ? value.join(', ') : String(value);
+}
 
 export function Step1Import({ selectedPartner, session, onSessionLoaded, onProceedToAudit }: Step1ImportProps) {
   const partner = getPartnerConfig(session?.partner_id || selectedPartner);
@@ -506,7 +560,7 @@ export function Step1Import({ selectedPartner, session, onSessionLoaded, onProce
                               .map(([key, value]) => (
                                 <div key={key} className="grid grid-cols-[minmax(100px,0.8fr)_2fr] gap-2">
                                   <dt className="text-slate-500">{FIELD_LABELS[key] ?? key}</dt>
-                                  <dd className="break-words text-slate-800">{Array.isArray(value) ? value.join(', ') : String(value)}</dd>
+                                  <dd className="break-words text-slate-800">{formatExtractedValue(key, value)}</dd>
                                 </div>
                               ))}
                           </dl>
