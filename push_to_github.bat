@@ -59,21 +59,55 @@ if not exist ".gitattributes" (
     if errorlevel 1 goto :error
 )
 
-set /p msg="Nhap noi dung commit (neu bo trong se la 'update'): "
-if "%msg%"=="" set "msg=update"
+echo ------ Trang thai thay doi hien tai ------
+git status --short
 
-git add -A
+rem Chi stage cac file da track (khong dung git add -A).
+git add -u
 if errorlevel 1 goto :error
+
+set "has_untracked="
+for /f "delims=" %%F in ('git ls-files --others --exclude-standard') do set "has_untracked=1"
+if defined has_untracked (
+    echo.
+    echo Cac file moi chua track:
+    git ls-files --others --exclude-standard
+    set /p add_new="Them cac file moi nay vao commit? (Y/N): "
+    if /I not "!add_new!"=="Y" goto :after_stage
+    for /f "delims=" %%F in ('git ls-files --others --exclude-standard') do (
+        git add -- "%%F"
+        if errorlevel 1 goto :error
+    )
+)
+
+:after_stage
 git diff --cached --quiet
 if errorlevel 1 (
-    git commit -m "%msg%"
+    set /p msg="Nhap noi dung commit (neu bo trong se la 'update'): "
+    if "!msg!"=="" set "msg=update"
+    git commit -m "!msg!"
     if errorlevel 1 goto :error
 ) else (
     echo Khong co thay doi moi de commit.
 )
 
-git branch -M main
-if errorlevel 1 goto :error
+for /f "delims=" %%B in ('git branch --show-current') do set "current_branch=%%B"
+if "!current_branch!"=="" (
+    echo ERROR: Khong xac dinh duoc nhanh hien tai.
+    goto :error
+)
+
+if /I not "!current_branch!"=="main" (
+    echo Dang o nhanh !current_branch! - chuyen sang main va merge fast-forward...
+    git checkout main
+    if errorlevel 1 goto :error
+    git merge --ff-only "!current_branch!"
+    if errorlevel 1 (
+        echo ERROR: Khong the fast-forward nhanh !current_branch! vao main.
+        echo Hay merge/rebase thu cong roi chay lai file nay.
+        goto :error
+    )
+)
 
 git remote get-url origin >nul 2>&1
 if errorlevel 1 (
@@ -87,15 +121,23 @@ if errorlevel 1 (
     if errorlevel 1 goto :error
 )
 
-echo ------ Dang day code len GitHub... ------
-git push -u origin main
+echo ------ Dang dong bo refs voi GitHub... ------
+git fetch origin
 if errorlevel 1 goto :error
 
+echo ------ Dang day code len GitHub... ------
+git push -u origin main
+if errorlevel 1 (
+    echo ERROR: Push that bai. Co the remote da co commit moi hoac can dang nhap GitHub.
+    echo Hay chay: git pull --rebase origin main  roi chay lai file nay.
+    goto :error
+)
+
 echo ------ XONG! Kiem tra repo GitHub cua ban. ------
-pause
+if not defined DOF_PUSH_NO_PAUSE pause
 exit /b 0
 
 :error
 echo ------ XONG THAT BAI. Hay kiem tra loi o tren roi thu lai. ------
-pause
+if not defined DOF_PUSH_NO_PAUSE pause
 exit /b 1
