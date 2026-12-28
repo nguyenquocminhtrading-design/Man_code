@@ -11,7 +11,14 @@ import docx
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from PIL import Image, UnidentifiedImageError
 
-from .common_fields import add_container_seal_pair, is_valid_seal, normalize_seal
+from .common_fields import (
+    add_container_row,
+    add_container_seal_pair,
+    is_valid_seal,
+    normalize_seal,
+    sum_container_row_field,
+    warn_if_total_mismatch,
+)
 from .models import empty_extracted
 from .ocr import OCRUnavailableError, ocr_image
 
@@ -79,6 +86,207 @@ def _to_float(value: str) -> float | None:
     cleaned = value.replace(",", "").strip()
     m = re.search(r"-?\d+(?:\.\d+)?", cleaned)
     return float(m.group(0)) if m else None
+
+
+def _parse_number_text(value: Any) -> float | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    match = re.search(r"-?\d[\d,]*(?:\.\d+)?", text)
+    if not match:
+        return None
+    return _to_float(match.group(0))
+
+
+def _cell_own_text(cell: Any) -> str:
+    chunks = [
+        str(text).strip()
+        for text in cell.xpath("./w:p//w:t/text()")
+        if str(text).strip()
+    ]
+    return " ".join(" ".join(chunks).split())
+
+
+def _docx_table_rows(document: Any) -> list[list[list[str]]]:
+    tables: list[list[list[str]]] = []
+    for table in document.element.xpath(".//w:tbl"):
+        rows: list[list[str]] = []
+        for row in table.xpath("./w:tr"):
+            cells = [_cell_own_text(cell) for cell in row.xpath("./w:tc")]
+            if any(cells):
+                rows.append(cells)
+        if rows:
+            tables.append(rows)
+    return tables
+
+
+def _parse_number_from_row(row: list[str], col: int | None) -> float | None:
+    if col is None or col >= len(row):
+        return None
+    return _parse_number_text(row[col])
+
+
+def _parse_packing_list_tables(document: Any, data: dict[str, Any]) -> None:
+    declared_qty: float | None = None
+    declared_net: float | None = None
+    declared_gross: float | None = None
+    found_table = False
+
+    for rows in _docx_table_rows(document):
+        header_index: int | None = None
+        columns: dict[str, int | None] = {}
+        for index, row in enumerate(rows):
+            upper_cells = [cell.upper() for cell in row]
+            joined = " | ".join(upper_cells)
+            if not (
+                re.search(r"N\.?\s*W|NET\s*WEIGHT|NET\s*W", joined)
+                and re.search(r"G\.?\s*W|GROSS\s*WEIGHT|GROSS\s*W", joined)
+            ):
+                continue
+            if not re.search(r"QUANTITY|QTY|CARTON|CASE", joined):
+                continue
+            columns = {
+                "container": next(
+                    (
+                        i
+                        for i, cell in enumerate(upper_cells)
+                        if re.search(r"CON(?:'|’|TAINER)|CNTR|SEAL", cell)
+                    ),
+                    None,
+                ),
+                "seal": next(
+                    (
+                        i
+                        for i, cell in enumerate(upper_cells)
+                        if "SEAL" in cell
+                    ),
+                    None,
+                ),
+                "description": next(
+                    (
+                        i
+                        for i, cell in enumerate(upper_cells)
+                        if re.search(r"DESCRIPTION|GOODS", cell)
+                    ),
+                    None,
+                ),
+                "quantity": next(
+                    (
+                        i
+                        for i, cell in enumerate(upper_cells)
+                        if re.search(r"QUANTITY|QTY|CARTON|CASE", cell)
+                    ),
+                    None,
+                ),
+                "net": next(
+                    (
+                        i
+                        for i, cell in enumerate(upper_cells)
+                        if re.search(r"N\.?\s*W|NET\s*WEIGHT|NET\s*W", cell)
+                    ),
+                    None,
+                ),
+                "gross": next(
+                    (
+                        i
+                        for i, cell in enumerate(upper_cells)
+                        if re.search(r"G\.?\s*W|GROSS\s*WEIGHT|GROSS\s*W", cell)
+                    ),
+                    None,
+                ),
+            }
+            if columns["net"] is None or columns["gross"] is None:
+                continue
+            header_index = index
+            break
+        if header_index is None:
+            continue
+        found_table = True
+
+        for row in rows[header_index + 1 :]:
+            if not any(row):
+                continue
+            joined_upper = " | ".join(cell.upper() for cell in row)
+            qty = _parse_number_from_row(row, columns["quantity"])
+            net = _parse_number_from_row(row, columns["net"])
+            gross = _parse_number_from_row(row, columns["gross"])
+            if re.search(r"\bTOTAL\b|\bTỔNG\s*CỘNG\b", joined_upper):
+                declared_qty = qty
+                declared_net = net
+                declared_gross = gross
+                continue
+
+            container_text = (
+                row[columns["container"]]
+                if columns["container"] is not None
+                and columns["container"] < len(row)
+                else ""
+            )
+            seal_text = (
+                row[columns["seal"]]
+                if columns["seal"] is not None and columns["seal"] < len(row)
+                else ""
+            )
+            if columns["seal"] == columns["container"]:
+                seal_text = ""
+            container_match = re.search(
+                r"\b([A-Z]{4}\d{7})\b", container_text.upper()
+            )
+            container = container_match.group(1) if container_match else ""
+            seal = ""
+            if container:
+                remaining = container_text.upper()[container_match.end() :]
+                seal_match = re.search(r"[A-Z0-9][A-Z0-9-]{4,19}", remaining)
+                if seal_match and is_valid_seal(seal_match.group(0)):
+                    seal = normalize_seal(seal_match.group(0))
+            if not seal and seal_text:
+                seal_match = re.search(r"[A-Z0-9][A-Z0-9-]{4,19}", seal_text.upper())
+                if seal_match and is_valid_seal(seal_match.group(0)):
+                    seal = normalize_seal(seal_match.group(0))
+
+            description = (
+                row[columns["description"]]
+                if columns["description"] is not None
+                and columns["description"] < len(row)
+                else ""
+            )
+            if not description and columns["description"] is None:
+                description = ""
+            add_container_row(
+                data,
+                container_no=container,
+                seal_no=seal,
+                quantity_cases=qty,
+                net_weight_kg=net,
+                gross_weight_kg=gross,
+                description=description,
+            )
+            if description and not data["commodity_name"]:
+                data["commodity_name"] = description
+
+    if not found_table:
+        return
+
+    computed_qty = sum_container_row_field(data, "quantity_cases")
+    computed_net = sum_container_row_field(data, "net_weight_kg")
+    computed_gross = sum_container_row_field(data, "gross_weight_kg")
+    warn_if_total_mismatch(data, "Quantity", declared_qty, computed_qty)
+    warn_if_total_mismatch(data, "N.W.", declared_net, computed_net)
+    warn_if_total_mismatch(data, "G.W.", declared_gross, computed_gross)
+    if computed_qty is not None:
+        data["quantity_cases"] = computed_qty
+    elif declared_qty is not None:
+        data["quantity_cases"] = declared_qty
+    if computed_net is not None:
+        data["net_weight_kg"] = computed_net
+    elif declared_net is not None:
+        data["net_weight_kg"] = declared_net
+    if computed_gross is not None:
+        data["gross_weight_kg"] = computed_gross
+    elif declared_gross is not None:
+        data["gross_weight_kg"] = declared_gross
 
 
 def _parse_contract_fields(text: str, data: dict[str, Any]) -> None:
@@ -292,6 +500,7 @@ def parse_docx_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str,
     _parse_contract_fields(full_text, data)
     _parse_commercial_invoice_section(full_text, data)
     _parse_packing_and_container_fields(full_text, data)
+    _parse_packing_list_tables(document, data)
     _parse_labeled_dates(full_text, data)
     _parse_date_columns(text_nodes, data)
 
@@ -327,6 +536,7 @@ def parse_docx_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str,
 
         _parse_contract_fields(full_text, data)
         _parse_commercial_invoice_section(full_text, data)
+        _parse_packing_list_tables(document, data)
         _parse_labeled_dates(full_text, data)
 
     data["parse_warnings"].extend(ocr_warnings)

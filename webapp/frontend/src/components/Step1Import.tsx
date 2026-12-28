@@ -71,6 +71,7 @@ const FIELD_LABELS: Record<string, string> = {
   container_no: 'Container',
   seal_no: 'Seal',
   container_seal_pairs: 'Container / Seal',
+  container_rows: 'Chi tiết container',
   lot_numbers: 'Lot',
   lot_rows: 'Chi tiết lot',
   manufacture_date: 'Ngày sản xuất',
@@ -79,6 +80,29 @@ const FIELD_LABELS: Record<string, string> = {
 };
 
 function formatExtractedValue(key: string, value: unknown): string {
+  if (key === 'container_rows' && Array.isArray(value)) {
+    return value
+      .map((item) => {
+        if (typeof item !== 'object' || item === null) return String(item);
+        const row = item as {
+          container_no?: string;
+          seal_no?: string;
+          quantity_cases?: number | null;
+          net_weight_kg?: number | null;
+          gross_weight_kg?: number | null;
+        };
+        const identity = [row.container_no, row.seal_no].filter(Boolean).join(' / ');
+        const metrics = [
+          row.quantity_cases != null ? `${row.quantity_cases} thùng` : '',
+          row.net_weight_kg != null ? `N.W. ${row.net_weight_kg} kg` : '',
+          row.gross_weight_kg != null ? `G.W. ${row.gross_weight_kg} kg` : '',
+        ]
+          .filter(Boolean)
+          .join(', ');
+        return [identity, metrics].filter(Boolean).join(': ');
+      })
+      .join('; ');
+  }
   if (key === 'container_seal_pairs' && Array.isArray(value)) {
     return value
       .map((item) => {

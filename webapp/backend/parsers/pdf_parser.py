@@ -754,6 +754,202 @@ def _extract_word_container_seal_pairs(
         add_container_seal_pair(data, container, seal_value)
 
 
+_WEIGHT_HEADER_KINDS = {
+    "QUANTITY": "quantity",
+    "QTY": "quantity",
+    "PIECE": "piece",
+    "PIECES": "piece",
+    "PO": "po",
+    "PONO": "po",
+    "PONUMBER": "po",
+    "DESCRIPTION": "description",
+    "DESC": "description",
+    "GOODS": "description",
+    "PACK": "pack",
+    "PACKING": "pack",
+    "NET": "net",
+    "NW": "net",
+    "NETWEIGHT": "net",
+    "GROSS": "gross",
+    "GW": "gross",
+    "GROSSWEIGHT": "gross",
+    "MEASUREMENT": "measurement",
+    "CBM": "measurement",
+    "EXPIRY": "expiry",
+}
+
+
+def _weight_header_kind(token: str) -> str:
+    cleaned = re.sub(r"[^A-Z0-9]", "", token.upper())
+    return _WEIGHT_HEADER_KINDS.get(cleaned, "")
+
+
+def _parse_pdf_number(token: str) -> float | None:
+    text = token.strip().upper()
+    text = re.sub(r"(?:KGS?|KG|CBM|M3)$", "", text).strip()
+    if not re.fullmatch(r"-?\d{1,3}(?:,\d{3})*(?:\.\d+)?|-?\d+(?:\.\d+)?", text):
+        return None
+    try:
+        return float(text.replace(",", ""))
+    except ValueError:
+        return None
+
+
+def _extract_weight_totals_from_pdf_words(
+    pages_words: list[list[tuple[Any, ...]]], data: dict[str, Any]
+) -> None:
+    row_values: list[dict[str, float]] = []
+    declared: dict[str, float] = {}
+    found_header = False
+
+    for words in pages_words:
+        header_tokens: list[tuple[float, float, float, str]] = []
+        anchor_y: float | None = None
+        for x0, y0, x1, _y1, word, *_rest in words:
+            kind = _weight_header_kind(str(word))
+            if kind in {"net", "gross"} and anchor_y is None:
+                anchor_y = float(y0)
+        if anchor_y is None:
+            continue
+        for x0, y0, x1, _y1, word, *_rest in words:
+            if abs(float(y0) - anchor_y) > 15:
+                continue
+            kind = _weight_header_kind(str(word))
+            if kind:
+                header_tokens.append((float(x0), float(x1), float(y0), kind))
+        if not header_tokens:
+            continue
+        gross_or_net = [item for item in header_tokens if item[3] in {"net", "gross"}]
+        if not gross_or_net:
+            continue
+        header_tokens.sort(key=lambda item: item[0])
+        # Remove duplicate kinds at nearly the same x position (e.g. repeated header).
+        deduped: list[tuple[float, float, float, str]] = []
+        for item in header_tokens:
+            if deduped and item[3] == deduped[-1][3] and abs(item[0] - deduped[-1][0]) < 5:
+                continue
+            deduped.append(item)
+        header_tokens = deduped
+        # "GROSS MEASUREMENT" is the measurement column, not a second gross column.
+        filtered_tokens: list[tuple[float, float, float, str]] = []
+        for index, item in enumerate(header_tokens):
+            if (
+                item[3] == "gross"
+                and index + 1 < len(header_tokens)
+                and header_tokens[index + 1][3] == "measurement"
+                and abs(header_tokens[index + 1][2] - item[2]) <= 5
+                and (header_tokens[index + 1][0] - item[1]) <= 30
+            ):
+                continue
+            filtered_tokens.append(item)
+        header_tokens = filtered_tokens
+        band_y = anchor_y
+
+        band_words = [
+            (float(x0), float(y0), float(x1), str(word))
+            for x0, y0, x1, _y1, word, *_rest in words
+            if abs(float(y0) - band_y) <= 15
+        ]
+        column_centers: list[tuple[float, str]] = []
+        for index, (start_x, _end_x, _y, kind) in enumerate(header_tokens):
+            next_start = (
+                header_tokens[index + 1][0]
+                if index + 1 < len(header_tokens)
+                else start_x + 120
+            )
+            label_words = [
+                (wx0, wx1, wtext)
+                for wx0, _wy0, wx1, wtext in band_words
+                if (start_x - 3) <= wx0 < (next_start - 2)
+            ]
+            if not label_words:
+                center = (start_x + next_start) / 2
+            else:
+                center = (
+                    min(item[0] for item in label_words)
+                    + max(item[1] for item in label_words)
+                ) / 2
+            column_centers.append((center, kind))
+        if not any(kind == "gross" for _center, kind in column_centers):
+            continue
+        found_header = True
+
+        lines: list[tuple[float, list[tuple[float, float, str]]]] = []
+        for x0, y0, x1, _y1, word, *_rest in words:
+            if float(y0) <= band_y + 3:
+                continue
+            text = str(word).strip()
+            if not text:
+                continue
+            if lines and abs(lines[-1][0] - float(y0)) <= 3.5:
+                lines[-1][1].append((float(x0), float(x1), text))
+            else:
+                lines.append((float(y0), [(float(x0), float(x1), text)]))
+
+        previous_line_y = band_y
+        for line_y, line_words in lines:
+            if line_y - previous_line_y > 120:
+                break
+            previous_line_y = line_y
+            line_words.sort(key=lambda item: item[0])
+            has_total_marker = any(
+                re.search(r"\bTOTAL\b|\bT[ỔO]NG\b", text.upper())
+                for _x0, _x1, text in line_words
+            )
+            values: dict[str, float] = {}
+            for x0, x1, text in line_words:
+                number = _parse_pdf_number(text)
+                if number is None:
+                    continue
+                center = (x0 + x1) / 2
+                nearest_kind = ""
+                nearest_distance = 999.0
+                for column_center, kind in column_centers:
+                    distance = abs(center - column_center)
+                    if distance < nearest_distance:
+                        nearest_distance = distance
+                        nearest_kind = kind
+                if nearest_distance > 85:
+                    continue
+                if nearest_kind in {"quantity", "net", "gross"}:
+                    values[nearest_kind] = number
+            if not values:
+                continue
+            has_alpha = any(
+                any(character.isalpha() for character in text)
+                for _x0, _x1, text in line_words
+            )
+            if has_total_marker or (not has_alpha and row_values):
+                for field, number in values.items():
+                    declared[field] = number
+                break
+            row_values.append(values)
+
+    if not found_header:
+        return
+
+    for field, data_field in (
+        ("quantity", "quantity_cases"),
+        ("net", "net_weight_kg"),
+        ("gross", "gross_weight_kg"),
+    ):
+        computed_values = [
+            row[field] for row in row_values if field in row and row[field] > 0
+        ]
+        computed = round(sum(computed_values), 2) if computed_values else None
+        declared_value = declared.get(field)
+        if declared_value is not None and computed is not None and abs(
+            declared_value - computed
+        ) > 0.01:
+            data.setdefault("parse_warnings", []).append(
+                f"Tổng TOTAL lệch tổng các dòng ({data_field}): "
+                f"TOTAL={round(declared_value, 2)}, tổng dòng={computed}."
+            )
+        total = computed if computed is not None else declared_value
+        if total is not None:
+            data[data_field] = round(float(total), 2)
+
+
 def _extract_bol_from_pdf_words(path: Path, data: dict[str, Any]) -> None:
     try:
         with pymupdf.open(path) as doc:
@@ -766,6 +962,7 @@ def _extract_bol_from_pdf_words(path: Path, data: dict[str, Any]) -> None:
     for words in pages_words:
         _extract_grid_label_fields(words, data)
         _extract_word_container_seal_pairs(words, data)
+    _extract_weight_totals_from_pdf_words(pages_words, data)
     sync_container_seal_legacy(data)
 
     words = pages_words[0]
@@ -836,7 +1033,7 @@ def _parse_fcr(text: str, data: dict[str, Any]) -> None:
     if m_qty:
         data["quantity_cases"] = _to_float(m_qty.group(1))
     m_gw = re.search(r"TOTAL\s+GROSS\s+WEIGHT\s*:\s*([\d,]+(?:\.\d+)?)", text, re.I)
-    if m_gw:
+    if m_gw and data["gross_weight_kg"] is None:
         data["gross_weight_kg"] = _to_float(m_gw.group(1))
 
     origin = _extract_label_value(text, r"ORIGIN")
@@ -879,7 +1076,7 @@ def _parse_telex_hbl(text: str, pages: list[str] | None, data: dict[str, Any]) -
         page_text,
         re.I,
     )
-    if m_weights:
+    if m_weights and data["gross_weight_kg"] is None:
         data["gross_weight_kg"] = _to_float(m_weights.group(1))
 
     vessel_match = re.search(
@@ -1019,17 +1216,18 @@ def _parse_bol(text: str, data: dict[str, Any], pages: list[str] | None = None) 
         m_pkg = re.search(r"([\d,]+)\s*(?:CARTONS?|CTNS?|BAGS?|CASES?)\b", text, re.I)
     if m_pkg:
         data["quantity_cases"] = _to_float(m_pkg.group(1))
-    m_gw = re.search(
-        r"\b(?:CASES?|CARTONS?|CTNS?|BAGS?)\b.{0,300}?([\d,]+\.\d+)\s+([\d,]+\.\d+)",
-        text,
-        re.I | re.S,
-    )
-    if m_gw:
-        data["gross_weight_kg"] = _to_float(m_gw.group(1))
+    if data["gross_weight_kg"] is None:
+        m_gw = re.search(
+            r"\b(?:CASES?|CARTONS?|CTNS?|BAGS?)\b.{0,300}?([\d,]+\.\d+)\s+([\d,]+\.\d+)",
+            text,
+            re.I | re.S,
+        )
+        if m_gw:
+            data["gross_weight_kg"] = _to_float(m_gw.group(1))
     if data["gross_weight_kg"] is None:
         m_gw = re.search(r"([\d,]+\.\d+)\s*KGS?\b", text, re.I)
-    if m_gw:
-        data["gross_weight_kg"] = _to_float(m_gw.group(1))
+        if m_gw:
+            data["gross_weight_kg"] = _to_float(m_gw.group(1))
 
     m_voyage = re.search(r"VOYAGE#\s*([A-Z0-9-]+)", text, re.I)
     if m_voyage and data["vessel_name"]:
@@ -1122,11 +1320,11 @@ def _parse_packing_table(text: str, data: dict[str, Any]) -> None:
             qty_sum = _to_float(total_match.group(1)) or 0.0
             nw_sum = _to_float(total_match.group(2)) or 0.0
             gw_sum = _to_float(total_match.group(3)) or 0.0
-    if qty_sum > 0:
+    if qty_sum > 0 and data.get("quantity_cases") is None:
         data["quantity_cases"] = round(qty_sum, 2)
-    if nw_sum > 0:
+    if nw_sum > 0 and data.get("net_weight_kg") is None:
         data["net_weight_kg"] = round(nw_sum, 2)
-    if gw_sum > 0:
+    if gw_sum > 0 and data.get("gross_weight_kg") is None:
         data["gross_weight_kg"] = round(gw_sum, 2)
 
 
@@ -1221,6 +1419,13 @@ def parse_pdf_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str, 
     text = "\n".join(pages)
     if doc_type == "bol":
         _extract_bol_from_pdf_words(path, data)
+    elif doc_type == "packing_list":
+        try:
+            with pymupdf.open(path) as doc:
+                pages_words = [page.get_text("words") for page in doc]
+            _extract_weight_totals_from_pdf_words(pages_words, data)
+        except Exception:
+            pass
     return _parse_document_text(doc_type, text, data, warnings, pages)
 
 

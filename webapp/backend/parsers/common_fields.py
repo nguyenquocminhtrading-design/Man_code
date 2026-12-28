@@ -168,3 +168,90 @@ def sum_lot_rows(rows: list[dict[str, Any]]) -> float | None:
     if not values:
         return None
     return round(sum(values), 2)
+
+
+def _numeric_or_none(value: Any) -> float | None:
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip().replace(",", "")
+    match = re.search(r"-?\d+(?:\.\d+)?", text)
+    return float(match.group(0)) if match else None
+
+
+def add_container_row(
+    data: dict[str, Any],
+    *,
+    container_no: Any = "",
+    seal_no: Any = "",
+    quantity_cases: Any = None,
+    net_weight_kg: Any = None,
+    gross_weight_kg: Any = None,
+    description: Any = "",
+) -> None:
+    container_value = str(container_no or "").strip().upper()
+    seal_value = normalize_seal(seal_no)
+    if container_value and not is_container_number(container_value):
+        container_value = ""
+    if seal_value and not is_valid_seal(seal_value):
+        seal_value = ""
+    quantity = _numeric_or_none(quantity_cases)
+    net_weight = _numeric_or_none(net_weight_kg)
+    gross_weight = _numeric_or_none(gross_weight_kg)
+    description_value = str(description or "").strip()
+    if not any(
+        (container_value, seal_value, quantity, net_weight, gross_weight)
+    ):
+        return
+
+    row = {
+        "container_no": container_value,
+        "seal_no": seal_value,
+        "quantity_cases": round(quantity, 2) if quantity is not None else None,
+        "net_weight_kg": round(net_weight, 2) if net_weight is not None else None,
+        "gross_weight_kg": round(gross_weight, 2)
+        if gross_weight is not None
+        else None,
+        "description": description_value,
+    }
+    rows = data.setdefault("container_rows", [])
+    if row not in rows:
+        rows.append(row)
+    if container_value:
+        add_container_seal_pair(data, container_value, seal_value)
+
+
+def sum_container_row_field(data: dict[str, Any], field: str) -> float | None:
+    rows = data.get("container_rows") or []
+    values = [
+        float(row[field])
+        for row in rows
+        if isinstance(row.get(field), (int, float)) and row[field] > 0
+    ]
+    if not values:
+        return None
+    return round(sum(values), 2)
+
+
+def sync_totals_from_container_rows(data: dict[str, Any]) -> None:
+    for field in ("quantity_cases", "net_weight_kg", "gross_weight_kg"):
+        total = sum_container_row_field(data, field)
+        if total is not None:
+            data[field] = total
+
+
+def warn_if_total_mismatch(
+    data: dict[str, Any],
+    label: str,
+    declared: float | None,
+    computed: float | None,
+    tolerance: float = 0.01,
+) -> None:
+    if declared is None or computed is None:
+        return
+    if abs(float(declared) - float(computed)) > tolerance:
+        data.setdefault("parse_warnings", []).append(
+            f"Tổng TOTAL lệch tổng các dòng ({label}): "
+            f"TOTAL={round(float(declared), 2)}, tổng dòng={round(float(computed), 2)}."
+        )

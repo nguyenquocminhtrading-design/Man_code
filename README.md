@@ -79,6 +79,7 @@ flowchart TD
 - `webapp/backend/`: FastAPI server, `partner_profiles.py`, `audit_engine.py`, `report_service.py`, `parsers/`, `standalone_launcher.py`, `test_audit.py`.
 - `webapp/frontend/`: React + TypeScript + Tailwind UI (`src/config/partners.ts`, `Sidebar.tsx`, `Step1Import.tsx`, `Step2AuditPhases.tsx`, `Step3Report.tsx`, `HistoryView.tsx`).
 - `webapp/release/DOF-Export-Audit.exe`: Bản đóng gói Desktop Windows độc lập (PyWebView + FastAPI + Tesseract).
+- `webapp/README_EXTRACTION.md`: Giải thích chi tiết cơ chế trích xuất dữ liệu từng loại file, data model và đối chiếu tổng N.W./G.W./Container/Seal.
 
 ---
 

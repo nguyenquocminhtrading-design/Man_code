@@ -62,6 +62,7 @@ def empty_extracted() -> dict[str, Any]:
         "container_no": "",
         "seal_no": "",
         "container_seal_pairs": [],
+        "container_rows": [],
         "pallet_count": None,
         "shuttle_no": "",
         "lot_numbers": [],

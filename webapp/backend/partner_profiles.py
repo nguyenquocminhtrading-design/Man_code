@@ -59,7 +59,7 @@ PARTNER_PROFILES: dict[str, dict[str, Any]] = {
             {
                 "num": 4,
                 "name": "P4: Report ↔ Shelf Life",
-                "desc": "Đối chiếu MFG và số thùng của Report với Shelf Life",
+                "desc": "Đối chiếu MFG, số thùng và tổng N.W./G.W. của Report với Shelf Life/BOL/Contract",
             },
             {
                 "num": 5,
@@ -120,7 +120,7 @@ PARTNER_PROFILES: dict[str, dict[str, Any]] = {
             {
                 "num": 4,
                 "name": "P4: BOL ↔ PKL / INV",
-                "desc": "Đối chiếu Container/Seal, số thùng và trọng lượng",
+                "desc": "Đối chiếu Container/Seal, số thùng, tổng N.W./G.W. giữa Contract/PKL/BOL",
             },
             {
                 "num": 5,
@@ -170,7 +170,7 @@ PARTNER_PROFILES: dict[str, dict[str, Any]] = {
             {
                 "num": 4,
                 "name": "P4: Telex HBL ↔ PKL / INV",
-                "desc": "Đối chiếu Container, Seal, Qty và Gross Weight",
+                "desc": "Đối chiếu Container/Seal, Qty, tổng N.W./G.W. giữa Contract/P Inv/PKL/Telex HBL",
             },
             {
                 "num": 5,
@@ -213,7 +213,7 @@ PARTNER_PROFILES: dict[str, dict[str, Any]] = {
             {
                 "num": 4,
                 "name": "P4: FCR ↔ PKL / INV",
-                "desc": "Đối chiếu Container/Seal và PO# 2 chiều, Qty, G.W., Means of Transport, ETD ↔ Onboard giữa PKL với FCR",
+                "desc": "Đối chiếu Container/Seal, PO# 2 chiều, Qty, tổng N.W./G.W., Means of Transport, ETD ↔ Onboard giữa PKL với FCR",
             },
         ],
         "default_thresholds": {1: 80.0, 2: 80.0, 3: 50.0, 4: 80.0},

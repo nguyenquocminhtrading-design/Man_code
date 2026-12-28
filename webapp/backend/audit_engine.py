@@ -596,6 +596,128 @@ def _check_container_seal(
     )
 
 
+WEIGHT_TOLERANCE_KG = 0.01
+
+
+def _weight_number(value: Any) -> float | None:
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _check_weight_totals(
+    cid: str,
+    metric_sources: list[tuple[str, list[tuple[str, Any]]]],
+    evidence: str,
+    source_truth: str = "Chứng từ gốc",
+    risk: str = "Cao",
+) -> dict[str, Any]:
+    """Compare total N.W./G.W. across sources with a 0.01 kg tolerance."""
+    value_a_parts: list[tuple[str, Any]] = []
+    value_b_parts: list[str] = []
+    details: list[str] = []
+    missing_fields: list[str] = []
+    failed_fields: list[str] = []
+
+    for metric, sources in metric_sources:
+        present: list[tuple[str, float]] = []
+        missing_sources: list[str] = []
+        for label, raw_value in sources:
+            number = _weight_number(raw_value)
+            if number is None:
+                missing_sources.append(label)
+            else:
+                present.append((label, number))
+        if present:
+            value_a_parts.append((metric, _fmt_num(present[0][1])))
+            baseline_label, baseline_value = present[0]
+            for label, number in present[1:]:
+                value_b_parts.append(
+                    f"{metric} {label}={_fmt_num(number)}"
+                )
+            for label in missing_sources:
+                value_b_parts.append(f"{metric} {label}=THIẾU")
+            if len(present) < 2:
+                missing_fields.append(metric)
+                details.append(f"{metric}: thiếu nguồn đối chiếu độc lập")
+            else:
+                mismatched = [
+                    (label, number)
+                    for label, number in present[1:]
+                    if abs(number - baseline_value) > WEIGHT_TOLERANCE_KG
+                ]
+                if missing_sources:
+                    missing_fields.append(metric)
+                if mismatched:
+                    failed_fields.append(metric)
+                    summary = ", ".join(
+                        f"{label}={_fmt_num(number)}"
+                        for label, number in present
+                    )
+                    details.append(f"{metric}: lệch ({summary})")
+                elif not missing_sources:
+                    summary = ", ".join(
+                        f"{label}={_fmt_num(number)}"
+                        for label, number in present
+                    )
+                    details.append(f"{metric}: khớp ({summary})")
+        else:
+            missing_fields.append(metric)
+            value_b_parts.append(f"{metric}=THIẾU")
+
+    value_a = _compose_labeled(value_a_parts)
+    value_b = " | ".join(value_b_parts)
+    if missing_fields:
+        status = "THIẾU"
+    elif failed_fields:
+        status = "FAIL"
+    else:
+        status = "PASS"
+
+    if status == "PASS":
+        action = (
+            f"Tất cả tổng N.W./G.W. khớp trong dung sai {WEIGHT_TOLERANCE_KG} kg."
+        )
+        cause = ""
+        fix = ""
+        similarity = "100%"
+    elif status == "THIẾU":
+        action = (
+            "Bổ sung dữ liệu trọng lượng còn thiếu: "
+            + ", ".join(dict.fromkeys(missing_fields))
+            + "."
+        )
+        cause = "Thiếu nguồn/giá trị tổng N.W./G.W. để đối chiếu."
+        fix = f"Kiểm tra bản gốc và bổ sung tổng N.W./G.W. theo {source_truth}."
+        similarity = "0%"
+    else:
+        action = (
+            "Sai lệch tổng trọng lượng: "
+            + ", ".join(dict.fromkeys(failed_fields))
+            + "; kiểm tra lại số liệu gốc."
+        )
+        cause = "Chênh lệch tổng N.W./G.W. vượt dung sai 0.01 kg."
+        fix = f"Điều chỉnh số liệu theo đúng {source_truth} trước khi phát hành."
+        similarity = "0%"
+
+    return _make_check(
+        cid,
+        status,
+        value_a,
+        value_b,
+        similarity,
+        f"{evidence} — " + "; ".join(details),
+        action,
+        cause,
+        fix,
+        source_truth,
+        risk,
+    )
+
+
 def _check_fuzzy(
     cid: str,
     val_a: Any,
@@ -854,6 +976,7 @@ def run_phase(
                     [
                         ("Qty", contract.get("quantity_cases")),
                         ("N.W.", contract.get("net_weight_kg")),
+                        ("G.W.", contract.get("gross_weight_kg")),
                         ("Price", contract.get("unit_price")),
                         ("Total", c_amt),
                     ]
@@ -862,11 +985,12 @@ def run_phase(
                     [
                         ("Qty", excel_pack.get("quantity_cases")),
                         ("N.W.", excel_pack.get("net_weight_kg")),
+                        ("G.W.", excel_pack.get("gross_weight_kg")),
                         ("Price", excel_pack.get("unit_price")),
                         ("Total", e_amt),
                     ]
                 ),
-                "Contract ↔ Excel Pack-Inv 1 (Quantity, N.W., Unit Price, Total Amount)",
+                "Contract ↔ Excel Pack-Inv 1 (Quantity, N.W., G.W., Unit Price, Total Amount)",
                 "Contract / Excel Invoice-PL",
             )
         )
@@ -1226,6 +1350,72 @@ def run_phase(
                 lot_files,
                 "report",
                 "shelf_life",
+            )
+
+        bol, bol_files, _ = _resolve_role(docs_by_type, "bol")
+        contract_role, contract_files, _ = _resolve_role(docs_by_type, "contract")
+        weight_excel = (
+            excel_pack
+            if excel_pack.get("net_weight_kg") is not None
+            or excel_pack.get("gross_weight_kg") is not None
+            else contract_role
+        )
+        weight_excel_files = (
+            excel_pack_files
+            if weight_excel is excel_pack
+            else contract_files
+        )
+        has_weight_data = any(
+            value is not None
+            for value in (
+                report_src.get("net_weight_kg"),
+                report_src.get("gross_weight_kg"),
+                weight_excel.get("net_weight_kg"),
+                weight_excel.get("gross_weight_kg"),
+                bol.get("gross_weight_kg"),
+                bol.get("net_weight_kg"),
+            )
+        )
+        if has_weight_data:
+            net_sources: list[tuple[str, Any]] = []
+            gross_sources: list[tuple[str, Any]] = []
+            if report_files:
+                net_sources.append(("Report", report_src.get("net_weight_kg")))
+                gross_sources.append(
+                    ("Report", report_src.get("gross_weight_kg"))
+                )
+            if weight_excel_files:
+                net_sources.append(
+                    ("Contract/Excel", weight_excel.get("net_weight_kg"))
+                )
+                gross_sources.append(
+                    ("Contract/Excel", weight_excel.get("gross_weight_kg"))
+                )
+            if bol_files:
+                gross_sources.append(("BOL", bol.get("gross_weight_kg")))
+                if bol.get("net_weight_kg") is not None:
+                    net_sources.append(("BOL", bol.get("net_weight_kg")))
+            checks.append(
+                _check_weight_totals(
+                    "4.3",
+                    [("N.W.", net_sources), ("G.W.", gross_sources)],
+                    "Report ↔ Contract/Excel ↔ BOL (Tổng N.W. & G.W.)",
+                    "Report / Contract / BOL",
+                    "Cao",
+                )
+            )
+            check_sources["4.3"] = (
+                report_files,
+                list(
+                    dict.fromkeys(
+                        [
+                            *weight_excel_files,
+                            *bol_files,
+                        ]
+                    )
+                ),
+                "report",
+                "bol",
             )
 
     elif phase_num == 7:
@@ -2063,6 +2253,60 @@ def _run_partner_phase(
             "4.1": (packing_files, bol_files, "packing", "bol"),
             "4.2": (packing_files, bol_files, "packing", "bol"),
         }
+        contract, contract_files, _ = _resolve_role(docs_by_type, "contract")
+        has_weight_data = any(
+            value is not None
+            for value in (
+                contract.get("net_weight_kg"),
+                contract.get("gross_weight_kg"),
+                excel_pack.get("net_weight_kg"),
+                excel_pack.get("gross_weight_kg"),
+                packing.get("net_weight_kg"),
+                packing.get("gross_weight_kg"),
+                bol.get("gross_weight_kg"),
+                bol.get("net_weight_kg"),
+            )
+        )
+        if has_weight_data:
+            net_sources: list[tuple[str, Any]] = []
+            gross_sources: list[tuple[str, Any]] = []
+            for label, files, source in (
+                ("Contract", contract_files, contract),
+                ("Excel/PKL", excel_pack_files, excel_pack),
+                ("Packing List", packing_files, packing),
+            ):
+                if files:
+                    net_sources.append((label, source.get("net_weight_kg")))
+                    gross_sources.append(
+                        (label, source.get("gross_weight_kg"))
+                    )
+            if bol_files:
+                gross_sources.append(("BOL/FCR/HBL", bol.get("gross_weight_kg")))
+                if bol.get("net_weight_kg") is not None:
+                    net_sources.append(("BOL/FCR/HBL", bol.get("net_weight_kg")))
+            checks.append(
+                _check_weight_totals(
+                    "4.3",
+                    [("N.W.", net_sources), ("G.W.", gross_sources)],
+                    "Contract/Excel ↔ PKL ↔ BOL/FCR/HBL (Tổng N.W. & G.W.)",
+                    "Contract / PKL / BOL",
+                    "Cao",
+                )
+            )
+            source_map["4.3"] = (
+                contract_files,
+                list(
+                    dict.fromkeys(
+                        [
+                            *excel_pack_files,
+                            *packing_files,
+                            *bol_files,
+                        ]
+                    )
+                ),
+                "contract",
+                "bol",
+            )
 
     elif phase_num == 5 and partner_id == "dollarama":
         invoice, invoice_files, lot_list, lot_files = _resolve_pair(

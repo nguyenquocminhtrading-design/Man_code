@@ -662,6 +662,7 @@ def run_single_phase(
                     "lot_numbers",
                     "po_numbers",
                     "container_seal_pairs",
+                    "container_rows",
                     "lot_rows",
                 ):
                     existing_items = extracted.get(key, [])

@@ -1,6 +1,7 @@
 ﻿"""Backend integration tests for DOF Export Document Audit."""
 
 from io import BytesIO
+from pathlib import Path
 
 import openpyxl
 import pymupdf
@@ -545,6 +546,117 @@ def test_bol_parses_wrapped_seals_sailing_date_and_generic_vessel() -> None:
     assert data["seal_no"] == "EMCDAE0295; EMCDAE1855"
     assert data["departure_date"] == "25/12/2026"
     assert data["vessel_name"] == "EVER WARM 1771-019N"
+
+
+def test_report_docx_nested_table_sums_net_and_gross_totals() -> None:
+    report_path = (
+        Path(__file__).resolve().parents[2]
+        / "SAM document"
+        / "EX2612-119 MP3, IPO26110500057 SH"
+        / "Report50001.docx"
+    )
+    if not report_path.is_file():
+        pytest.skip("New SAM sample report is not available")
+    data, status, _ = docx_parser.parse_docx_document("doc_report", report_path)
+    assert status == "OK"
+    assert data["quantity_cases"] == 2352
+    assert data["net_weight_kg"] == 26577.6
+    assert data["gross_weight_kg"] == 29400
+    assert len(data["container_rows"]) == 2
+    assert {
+        row["container_no"] for row in data["container_rows"]
+    } == {"EITU8011957", "EGSU8129264"}
+    assert all(row["gross_weight_kg"] == 14700 for row in data["container_rows"])
+
+
+def test_sam_phase_four_compares_total_net_and_gross_weights() -> None:
+    base = empty_extracted()
+
+    def doc(filename: str, **fields) -> dict:
+        extracted = {**base, **fields}
+        return {
+            "filename": filename,
+            "filenames": [filename],
+            "extracted": extracted,
+            "documents": [{"filename": filename, "extracted": extracted}],
+        }
+
+    def build_docs(report_gross: float) -> dict:
+        return {
+            "doc_report": doc(
+                "Report50001.docx",
+                manufacture_date="2026-12-18",
+                quantity_cases=2352,
+                net_weight_kg=26577.6,
+                gross_weight_kg=report_gross,
+            ),
+            "excel_inv_pl": doc(
+                "Contract.xls",
+                quantity_cases=2352,
+                net_weight_kg=26577.6,
+                gross_weight_kg=28812,
+            ),
+            "bol": doc(
+                "BOL.pdf",
+                quantity_cases=2352,
+                gross_weight_kg=28812,
+            ),
+            "co_lot_list": doc(
+                "BBD.xlsx",
+                manufacture_date="2026-12-18",
+                quantity_cases=2352,
+            ),
+        }
+
+    checks, _ = run_phase(4, build_docs(29400), {"partner_id": "sam"})
+    by_id = {check["id"]: check for check in checks}
+    assert by_id["4.2"]["status"] == "PASS"
+    assert by_id["4.3"]["status"] == "FAIL"
+    assert "G.W.=29400" in by_id["4.3"]["giá_trị_A"]
+    assert "28812" in by_id["4.3"]["giá_trị_B"]
+
+    matching_checks, _ = run_phase(4, build_docs(28812), {"partner_id": "sam"})
+    matching_by_id = {check["id"]: check for check in matching_checks}
+    assert matching_by_id["4.3"]["status"] == "PASS"
+
+
+def test_pdf_weight_columns_sum_multiple_rows_and_ignore_measurement() -> None:
+    words = [
+        (100, 100, 150, 110, "N.W.", 0, 0, 0),
+        (155, 100, 200, 110, "(kg)", 0, 0, 1),
+        (220, 100, 270, 110, "G.W.", 0, 0, 2),
+        (275, 100, 310, 110, "(kg)", 0, 0, 3),
+        (330, 100, 400, 110, "MEASUREMENT", 0, 0, 4),
+        (20, 130, 70, 140, "ITEM1", 0, 0, 5),
+        (110, 130, 150, 140, "1,000.00", 0, 0, 6),
+        (225, 130, 270, 140, "1,200.00", 0, 0, 7),
+        (335, 130, 385, 140, "10.000", 0, 0, 8),
+        (20, 150, 70, 160, "ITEM2", 0, 0, 9),
+        (110, 150, 150, 160, "2,000.00", 0, 0, 10),
+        (225, 150, 270, 160, "2,400.00", 0, 0, 11),
+        (335, 150, 385, 160, "20.000", 0, 0, 12),
+    ]
+    data = empty_extracted()
+    pdf_parser._extract_weight_totals_from_pdf_words([words], data)
+    assert data["net_weight_kg"] == 3000
+    assert data["gross_weight_kg"] == 3600
+
+
+def test_bol_new_sample_uses_total_gross_weight_not_row_noise() -> None:
+    bol_path = (
+        Path(__file__).resolve().parents[2]
+        / "SAM document"
+        / "EX2612-119 MP3, IPO26110500057 SH"
+        / "VNDANONFO0_CNSAMSCLUB_SGN5658821_C.pdf"
+    )
+    if not bol_path.is_file():
+        pytest.skip("New SAM sample BOL is not available")
+    data, status, _ = pdf_parser.parse_pdf_document("bol", bol_path)
+    assert status == "OK"
+    assert data["container_no"] == "EITU8011957; EGSU8129264"
+    assert data["seal_no"] == "EMCHDM6935; EMCHDM5425"
+    assert data["gross_weight_kg"] == 28812
+    assert data["net_weight_kg"] is None
 
 
 def test_bbd_multiple_rows_are_summed_and_match_report_quantity(tmp_path) -> None:
