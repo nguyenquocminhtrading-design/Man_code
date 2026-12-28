@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -24,6 +24,20 @@ import 'react-pdf/dist/Page/AnnotationLayer.css';
 import 'react-pdf/dist/Page/TextLayer.css';
 import { api } from '../api/client';
 import type { AuditCheck, CheckStatus, SessionDetail } from '../types/audit';
+import {
+  buildHighlightVariants,
+  checkTextHasFieldLabel,
+  counterpartVariantsForField,
+  escapeHtml,
+  extractHighlightTerms,
+  fieldLeafKey,
+  findMatchRanges,
+  markClassName,
+  markInlineStyle,
+  matchesAnyVariant,
+  renderHighlightedHtml,
+  type HighlightTone,
+} from '../utils/highlight';
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL(
   'pdfjs-dist/build/pdf.worker.min.mjs',
@@ -63,63 +77,101 @@ function formatPreviewValue(value: unknown): string {
 
 type HighlightMode = 'none' | 'neutral' | 'selected' | 'counterpart';
 
-function isValueRelevantToCheck(value: unknown, checkValue?: string): boolean {
-  if (!checkValue) return false;
-  const normalizedValue = formatPreviewValue(value).trim().toUpperCase();
-  const normalizedCheck = checkValue.trim().toUpperCase();
-  if (normalizedValue.length < 2 || normalizedCheck.length < 2) return false;
-  return normalizedCheck.includes(normalizedValue);
+interface FieldSelection {
+  side: 'A' | 'B';
+  key: string;
+  path: string;
+  value: unknown;
+  displayValue: string;
+  filename?: string;
 }
 
-function highlightTerms(text?: string): string[] {
-  if (!text) return [];
-  const terms = new Set<string>();
-  for (const match of text.matchAll(/(?:CNTR|SEAL|Qty|N\.?\s*W\.?|G\.?\s*W\.?|MFG|BBD|Dep|POD|Vessel)\s*[=:]\s*([^|,;]+)/gi)) {
-    const value = match[1]?.trim();
-    if (value && value.length >= 2) terms.add(value);
+interface ExtractedDisplayRow {
+  key: string;
+  fieldKey: string;
+  path: string;
+  label: string;
+  value: unknown;
+  displayValue: string;
+  depth: number;
+}
+
+function highlightTone(mode: HighlightMode): HighlightTone {
+  if (mode === 'selected') return 'selected';
+  if (mode === 'counterpart') return 'counterpart';
+  return 'neutral';
+}
+
+function flattenExtractedRows(extracted: Record<string, unknown>): ExtractedDisplayRow[] {
+  const rows: ExtractedDisplayRow[] = [];
+  for (const [key, value] of Object.entries(extracted)) {
+    if (
+      key === 'parse_warnings' ||
+      value === '' ||
+      value === null ||
+      value === undefined ||
+      (Array.isArray(value) && value.length === 0)
+    ) {
+      continue;
+    }
+    const baseLabel = key.replace(/_/g, ' ');
+    if (
+      Array.isArray(value) &&
+      value.some((item) => typeof item === 'object' && item !== null)
+    ) {
+      rows.push({
+        key,
+        fieldKey: key,
+        path: key,
+        label: baseLabel,
+        value,
+        displayValue: formatPreviewValue(value),
+        depth: 0,
+      });
+      value.forEach((item, index) => {
+        if (typeof item !== 'object' || item === null) return;
+        for (const [subKey, subValue] of Object.entries(item as Record<string, unknown>)) {
+          if (subValue === '' || subValue === null || subValue === undefined) continue;
+          rows.push({
+            key: `${key}[${index}].${subKey}`,
+            fieldKey: subKey,
+            path: `${key}[${index}].${subKey}`,
+            label: `${index + 1}. ${subKey.replace(/_/g, ' ')}`,
+            value: subValue,
+            displayValue: formatPreviewValue(subValue),
+            depth: 1,
+          });
+        }
+      });
+    } else {
+      rows.push({
+        key,
+        fieldKey: key,
+        path: key,
+        label: baseLabel,
+        value,
+        displayValue: formatPreviewValue(value),
+        depth: 0,
+      });
+    }
   }
-  for (const part of text.split(/[|,;]/)) {
-    const value = part.replace(/^[^=:]*[=:]\s*/, '').trim();
-    if (value && value.length >= 2) terms.add(value);
-  }
-  const whole = text.trim();
-  if (whole.length >= 2 && whole.length <= 80) terms.add(whole);
-  return [...terms].filter((term) => term.toUpperCase() !== 'THIẾU').sort((a, b) => b.length - a.length);
+  return rows;
 }
 
-function escapeHtml(value: string): string {
-  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;');
-}
-
-function containsHighlightTerm(value: string, text?: string): boolean {
-  const normalizedValue = value.toUpperCase();
-  return highlightTerms(text).some((term) => normalizedValue.includes(term.toUpperCase()));
-}
-
-function highlightTextNodes(container: HTMLElement, text?: string): void {
-  const terms = highlightTerms(text);
-  if (!terms.length) return;
-  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
-  const nodes: Text[] = [];
-  while (walker.nextNode()) nodes.push(walker.currentNode as Text);
-  for (const node of nodes) {
-    const nodeText = node.textContent ?? '';
-    const match = terms
-      .map((term) => ({ term, index: nodeText.toLowerCase().indexOf(term.toLowerCase()) }))
-      .filter((item) => item.index >= 0)
-      .sort((a, b) => a.index - b.index)[0];
-    if (!match) continue;
-    const before = nodeText.slice(0, match.index);
-    const highlighted = nodeText.slice(match.index, match.index + match.term.length);
-    const after = nodeText.slice(match.index + match.term.length);
-    const fragment = document.createDocumentFragment();
-    if (before) fragment.append(document.createTextNode(before));
-    const mark = document.createElement('mark');
-    mark.className = 'rounded bg-yellow-300 px-0.5 font-bold text-slate-950';
-    mark.textContent = highlighted;
-    fragment.append(mark);
-    if (after) fragment.append(document.createTextNode(after));
-    node.parentNode?.replaceChild(fragment, node);
+function scrollHighlightIntoView(mark: HTMLElement, viewport: HTMLElement | null): void {
+  if (!viewport) return;
+  const markRect = mark.getBoundingClientRect();
+  const viewportRect = viewport.getBoundingClientRect();
+  if (
+    markRect.top < viewportRect.top ||
+    markRect.bottom > viewportRect.bottom ||
+    markRect.left < viewportRect.left ||
+    markRect.right > viewportRect.right
+  ) {
+    viewport.scrollTop +=
+      markRect.top - viewportRect.top - viewport.clientHeight / 2 + markRect.height / 2;
+    viewport.scrollLeft +=
+      markRect.left - viewportRect.left - viewport.clientWidth / 2 + markRect.width / 2;
   }
 }
 
@@ -148,13 +200,75 @@ function columnName(index: number): string {
   return result;
 }
 
-function SpreadsheetPreview({ workbook, highlightText }: { workbook: WorkbookPreview; highlightText?: string }) {
+function SpreadsheetPreview({
+  workbook,
+  highlightVariants,
+  highlightMode,
+}: {
+  workbook: WorkbookPreview;
+  highlightVariants: string[];
+  highlightMode: HighlightMode;
+}) {
   const [selectedSheet, setSelectedSheet] = useState(workbook.sheets[0]?.name ?? '');
   const [page, setPage] = useState(1);
-  const sheet = workbook.sheets.find((item) => item.name === selectedSheet) ?? workbook.sheets[0];
+  const tableWrapRef = useRef<HTMLDivElement>(null);
+  const highlightKey = highlightVariants.join('\u0001');
+  const tone = highlightTone(highlightMode);
+
+  const matchSummary = useMemo<{
+    firstBySheet: Record<string, { rowIndex: number; columnIndex: number }>;
+    count: number;
+  }>(() => {
+    const firstBySheet: Record<string, { rowIndex: number; columnIndex: number }> = {};
+    let count = 0;
+    if (highlightVariants.length) {
+      for (const sheetItem of workbook.sheets) {
+        for (let rowIndex = 0; rowIndex < sheetItem.rows.length; rowIndex += 1) {
+          const row = sheetItem.rows[rowIndex] ?? [];
+          for (let columnIndex = 0; columnIndex < row.length; columnIndex += 1) {
+            if (matchesAnyVariant(formatPreviewValue(row[columnIndex] ?? ''), highlightVariants)) {
+              count += 1;
+              if (!firstBySheet[sheetItem.name]) {
+                firstBySheet[sheetItem.name] = { rowIndex, columnIndex };
+              }
+            }
+          }
+        }
+      }
+    }
+    return { firstBySheet, count };
+  }, [workbook, highlightKey]);
+  const currentSheetRef = useRef(selectedSheet);
+  currentSheetRef.current = selectedSheet;
+
   useEffect(() => {
+    setSelectedSheet(workbook.sheets[0]?.name ?? '');
     setPage(1);
-  }, [workbook, selectedSheet]);
+  }, [workbook]);
+
+  useEffect(() => {
+    const sheetNames = Object.keys(matchSummary.firstBySheet);
+    if (!sheetNames.length) return;
+    const targetSheet = matchSummary.firstBySheet[currentSheetRef.current]
+      ? currentSheetRef.current
+      : sheetNames[0];
+    const target = matchSummary.firstBySheet[targetSheet];
+    setSelectedSheet(targetSheet);
+    setPage(Math.floor(target.rowIndex / PREVIEW_ROWS_PER_PAGE) + 1);
+  }, [matchSummary]);
+
+  useEffect(() => {
+    if (!highlightVariants.length) return;
+    const frame = window.requestAnimationFrame(() => {
+      const wrap = tableWrapRef.current;
+      if (!wrap) return;
+      const cell = wrap.querySelector<HTMLElement>('[data-highlight-match="true"]');
+      if (cell) scrollHighlightIntoView(cell, wrap);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [selectedSheet, page, highlightKey, workbook]);
+
+  const sheet = workbook.sheets.find((item) => item.name === selectedSheet) ?? workbook.sheets[0];
   if (!sheet) return <p className="p-3 text-xs text-amber-800">Không có worksheet để xem.</p>;
 
   const columnCount = sheet.rows.reduce((max, row) => Math.max(max, row.length), 0);
@@ -164,6 +278,10 @@ function SpreadsheetPreview({ workbook, highlightText }: { workbook: WorkbookPre
   const startRow = (currentPage - 1) * PREVIEW_ROWS_PER_PAGE;
   const visibleRows = sheet.rows.slice(startRow, startRow + PREVIEW_ROWS_PER_PAGE);
   const headerRow = sheet.rows[0] ?? [];
+  const cellHighlightClass =
+    tone === 'selected'
+      ? 'bg-blue-200 font-bold text-slate-950 ring-1 ring-inset ring-blue-400'
+      : 'bg-amber-200 font-bold text-slate-950 ring-1 ring-inset ring-amber-400';
 
   return (
     <div className="space-y-2">
@@ -173,7 +291,10 @@ function SpreadsheetPreview({ workbook, highlightText }: { workbook: WorkbookPre
             Sheet
             <select
               value={sheet.name}
-              onChange={(event) => setSelectedSheet(event.target.value)}
+              onChange={(event) => {
+                setSelectedSheet(event.target.value);
+                setPage(1);
+              }}
               className="rounded border border-slate-300 px-2 py-1"
             >
               {workbook.sheets.map((item) => <option key={item.name} value={item.name}>{item.name}</option>)}
@@ -202,7 +323,14 @@ function SpreadsheetPreview({ workbook, highlightText }: { workbook: WorkbookPre
           </div>
         )}
       </div>
-      <div className="max-h-[28rem] overflow-auto rounded border border-slate-300">
+      {highlightVariants.length > 0 && (
+        <p className="text-[10px] font-semibold text-dof-navy">
+          {matchSummary.count > 0
+            ? `Đã tô ${matchSummary.count} ô khớp và tự chuyển tới sheet/trang chứa giá trị.`
+            : 'Không tìm thấy giá trị khớp trong bảng tính.'}
+        </p>
+      )}
+      <div ref={tableWrapRef} className="max-h-[28rem] overflow-auto rounded border border-slate-300">
         <table className="min-w-full border-collapse text-[10px]">
           <thead className="sticky top-0 z-10 bg-slate-100">
             <tr>
@@ -220,18 +348,21 @@ function SpreadsheetPreview({ workbook, highlightText }: { workbook: WorkbookPre
                 <th className="sticky left-0 border border-slate-200 bg-slate-100 px-2 py-1 font-normal text-slate-500">
                   {startRow + rowIndex + 1}
                 </th>
-                {Array.from({ length: columnCount }, (_, columnIndex) => (
-                  <td
-                    key={columnIndex}
-                    className={`max-w-64 border border-slate-200 px-2 py-1 align-top ${
-                      containsHighlightTerm(formatPreviewValue(row[columnIndex] ?? ''), highlightText)
-                        ? 'bg-yellow-200 font-bold text-slate-950'
-                        : ''
-                    }`}
-                  >
-                    {formatPreviewValue(row[columnIndex] ?? '')}
-                  </td>
-                ))}
+                {Array.from({ length: columnCount }, (_, columnIndex) => {
+                  const displayValue = formatPreviewValue(row[columnIndex] ?? '');
+                  const matched = matchesAnyVariant(displayValue, highlightVariants);
+                  return (
+                    <td
+                      key={columnIndex}
+                      data-highlight-match={matched ? 'true' : undefined}
+                      className={`max-w-64 border border-slate-200 px-2 py-1 align-top ${
+                        matched ? cellHighlightClass : ''
+                      }`}
+                    >
+                      {displayValue}
+                    </td>
+                  );
+                })}
               </tr>
             ))}
           </tbody>
@@ -245,9 +376,85 @@ function SpreadsheetPreview({ workbook, highlightText }: { workbook: WorkbookPre
   );
 }
 
-function DocxPreview({ url, zoom, highlightText }: { url: string; zoom: number; highlightText?: string }) {
+function applyDocxHighlights(
+  container: HTMLElement,
+  variants: string[],
+  tone: HighlightTone,
+): void {
+  container.querySelectorAll('mark[data-highlight-mark="true"]').forEach((mark) => {
+    const textNode = document.createTextNode(mark.textContent ?? '');
+    mark.replaceWith(textNode);
+  });
+  container.normalize();
+  if (!variants.length) return;
+
+  const blocks = Array.from(container.querySelectorAll<HTMLElement>('p, li, td, th')).filter(
+    (block) => !block.querySelector('p, li, td, th'),
+  );
+  const roots: HTMLElement[] = blocks.length ? blocks : [container];
+  for (const block of roots) {
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    const textNodes: Array<{ node: Text; start: number; end: number }> = [];
+    let combined = '';
+    while (walker.nextNode()) {
+      const node = walker.currentNode as Text;
+      if (!node.textContent || (node.parentElement && node.parentElement.closest('mark'))) {
+        continue;
+      }
+      const start = combined.length;
+      combined += node.textContent;
+      textNodes.push({ node, start, end: combined.length });
+    }
+    if (!combined) continue;
+    const ranges = findMatchRanges(combined, variants);
+    if (!ranges.length) continue;
+    for (const entry of textNodes) {
+      const text = entry.node.textContent ?? '';
+      const localRanges = ranges
+        .filter(([start, end]) => end > entry.start && start < entry.end)
+        .map(([start, end]) => [
+          Math.max(0, start - entry.start),
+          Math.min(text.length, end - entry.start),
+        ] as [number, number])
+        .sort((a, b) => a[0] - b[0]);
+      if (!localRanges.length) continue;
+      const fragment = document.createDocumentFragment();
+      let cursor = 0;
+      for (const [start, end] of localRanges) {
+        if (start > cursor) {
+          fragment.append(document.createTextNode(text.slice(cursor, start)));
+        }
+        const mark = document.createElement('mark');
+        mark.setAttribute('data-highlight-mark', 'true');
+        mark.className = markClassName(tone);
+        mark.textContent = text.slice(start, end);
+        fragment.append(mark);
+        cursor = end;
+      }
+      if (cursor < text.length) {
+        fragment.append(document.createTextNode(text.slice(cursor)));
+      }
+      entry.node.parentNode?.replaceChild(fragment, entry.node);
+    }
+  }
+}
+
+function DocxPreview({
+  url,
+  zoom,
+  highlightVariants,
+  highlightMode,
+}: {
+  url: string;
+  zoom: number;
+  highlightVariants: string[];
+  highlightMode: HighlightMode;
+}) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState('');
+  const [renderedVersion, setRenderedVersion] = useState(0);
+  const highlightKey = highlightVariants.join('\u0001');
+  const tone = highlightTone(highlightMode);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -263,7 +470,7 @@ function DocxPreview({ url, zoom, highlightText }: { url: string; zoom: number; 
       })
       .then((blob) =>
         renderAsync(blob, container, undefined, { breakPages: true }).then(() => {
-          highlightTextNodes(container, highlightText);
+          setRenderedVersion((value) => value + 1);
         })
       )
       .catch((reason: unknown) => {
@@ -276,7 +483,20 @@ function DocxPreview({ url, zoom, highlightText }: { url: string; zoom: number; 
       controller.abort();
       container.replaceChildren();
     };
-  }, [highlightText, url]);
+  }, [url]);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    applyDocxHighlights(container, highlightVariants, tone);
+    const frame = window.requestAnimationFrame(() => {
+      const mark = container.querySelector<HTMLElement>('mark[data-highlight-mark="true"]');
+      if (!mark) return;
+      const viewport = container.closest<HTMLElement>('[data-preview-viewport="true"]');
+      scrollHighlightIntoView(mark, viewport);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [highlightKey, highlightMode, renderedVersion]);
 
   return error ? (
     <p className="p-3 text-xs text-amber-800">{error}</p>
@@ -296,10 +516,16 @@ function DocxPreview({ url, zoom, highlightText }: { url: string; zoom: number; 
 interface OriginalDocumentPreviewProps {
   sessionId: string;
   document: SessionDetail['documents'][number];
-  highlightText?: string;
+  highlightVariants: string[];
+  highlightMode: HighlightMode;
 }
 
-function OriginalDocumentPreview({ sessionId, document, highlightText }: OriginalDocumentPreviewProps) {
+function OriginalDocumentPreview({
+  sessionId,
+  document,
+  highlightVariants,
+  highlightMode,
+}: OriginalDocumentPreviewProps) {
   const [previewUrl, setPreviewUrl] = useState('');
   const [previewError, setPreviewError] = useState('');
   const [previewLoading, setPreviewLoading] = useState(true);
@@ -314,6 +540,8 @@ function OriginalDocumentPreview({ sessionId, document, highlightText }: Origina
   const isTiff = extension === 'tif' || extension === 'tiff';
   const isImage = isTiff || extension === 'png' || extension === 'jpg' || extension === 'jpeg';
   const previewPage = isTiff ? pageNumber : 1;
+  const highlightKey = highlightVariants.join('\u0001');
+  const tone = highlightTone(highlightMode);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('button, select, input, a')) return;
@@ -423,6 +651,69 @@ function OriginalDocumentPreview({ sessionId, document, highlightText }: Origina
     };
   }, [document.id, extension, isImage, previewPage, sessionId]);
 
+  useEffect(() => {
+    if (extension !== 'pdf' || !previewUrl || !highlightVariants.length) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      const loadTask = pdfjs.getDocument(previewUrl);
+      loadTask.promise
+        .then(async (pdf) => {
+          for (let page = 1; page <= pdf.numPages; page += 1) {
+            if (cancelled) return;
+            const pageObject = await pdf.getPage(page);
+            const textContent = await pageObject.getTextContent();
+            const rawItems = textContent.items.map((item) =>
+              'str' in item ? item.str : '',
+            );
+            const spaced = rawItems.join(' ');
+            const compact = rawItems.join('');
+            if (
+              matchesAnyVariant(spaced, highlightVariants) ||
+              matchesAnyVariant(compact, highlightVariants)
+            ) {
+              if (!cancelled) setPageNumber(page);
+              break;
+            }
+          }
+          await loadTask.destroy();
+        })
+        .catch(() => {
+          // PDF search failure is non-fatal; the current page remains visible.
+        });
+    }, 120);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [extension, previewUrl, highlightKey]);
+
+  useEffect(() => {
+    if (extension !== 'pdf' || !highlightVariants.length) return;
+    let cancelled = false;
+    let attempts = 0;
+    let timer: number | undefined;
+    const tryScroll = () => {
+      if (cancelled) return;
+      const viewport = viewportRef.current;
+      const mark = viewport?.querySelector<HTMLElement>(
+        '.react-pdf__Page__textContent mark',
+      );
+      if (mark && viewport) {
+        scrollHighlightIntoView(mark, viewport);
+        return;
+      }
+      if (attempts < 25) {
+        attempts += 1;
+        timer = window.setTimeout(tryScroll, 80);
+      }
+    };
+    timer = window.setTimeout(tryScroll, 80);
+    return () => {
+      cancelled = true;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [extension, pageNumber, highlightKey]);
+
   if (previewLoading) {
     return (
       <div className="flex h-64 items-center justify-center gap-2 rounded border border-slate-200 text-xs text-slate-500">
@@ -431,7 +722,15 @@ function OriginalDocumentPreview({ sessionId, document, highlightText }: Origina
     );
   }
   if (previewError) return <div className="rounded border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">{previewError}</div>;
-  if (workbook) return <SpreadsheetPreview workbook={workbook} highlightText={highlightText} />;
+  if (workbook) {
+    return (
+      <SpreadsheetPreview
+        workbook={workbook}
+        highlightVariants={highlightVariants}
+        highlightMode={highlightMode}
+      />
+    );
+  }
   if (!previewUrl) return null;
 
   const zoomToolbar = (
@@ -484,6 +783,7 @@ function OriginalDocumentPreview({ sessionId, document, highlightText }: Origina
         {zoomToolbar}
         <div
           ref={viewportRef}
+          data-preview-viewport="true"
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
@@ -492,7 +792,12 @@ function OriginalDocumentPreview({ sessionId, document, highlightText }: Origina
             isDragging ? 'cursor-grabbing' : 'cursor-grab'
           }`}
         >
-          <DocxPreview url={previewUrl} zoom={zoom} highlightText={highlightText} />
+          <DocxPreview
+            url={previewUrl}
+            zoom={zoom}
+            highlightVariants={highlightVariants}
+            highlightMode={highlightMode}
+          />
         </div>
       </div>
     );
@@ -503,6 +808,7 @@ function OriginalDocumentPreview({ sessionId, document, highlightText }: Origina
         {zoomToolbar}
         <div
           ref={viewportRef}
+          data-preview-viewport="true"
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
@@ -539,14 +845,9 @@ function OriginalDocumentPreview({ sessionId, document, highlightText }: Origina
             <Page
               pageNumber={pageNumber}
               width={Math.round(620 * zoom)}
-              customTextRenderer={({ str }) => {
-                const matched = highlightTerms(highlightText).some((term) =>
-                  str.toLowerCase().includes(term.toLowerCase())
-                );
-                return matched
-                  ? `<mark class="rounded bg-yellow-300 px-0.5 font-bold text-slate-950">${escapeHtml(str)}</mark>`
-                  : escapeHtml(str);
-              }}
+              customTextRenderer={({ str }) =>
+                renderHighlightedHtml(str, highlightVariants, tone)
+              }
             />
           </PdfDocument>
         </div>
@@ -559,6 +860,7 @@ function OriginalDocumentPreview({ sessionId, document, highlightText }: Origina
         {zoomToolbar}
         <div
           ref={viewportRef}
+          data-preview-viewport="true"
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
@@ -567,6 +869,11 @@ function OriginalDocumentPreview({ sessionId, document, highlightText }: Origina
             isDragging ? 'cursor-grabbing' : 'cursor-grab'
           }`}
         >
+          {highlightVariants.length > 0 && (
+            <p className="mb-2 rounded border border-amber-200 bg-amber-50 p-2 text-[10px] text-amber-800">
+              File ảnh/scan không có tọa độ OCR nên không thể tô chính xác vùng trên ảnh; dữ liệu parse ở bảng trên vẫn được đối chiếu.
+            </p>
+          )}
           {pageCount > 1 && (
             <div className="mb-2 flex items-center justify-center gap-2">
               <button
@@ -606,12 +913,13 @@ interface SourcePreviewPaneProps {
   title: string;
   documents: SessionDetail['documents'];
   initialFilename?: string;
-  highlightValue?: string;
+  highlightVariants: string[];
   highlightMode?: HighlightMode;
+  selectedField: FieldSelection | null;
   side: 'A' | 'B';
   activeSide: 'A' | 'B' | null;
   activeCheckId: string | null;
-  onSelectSide: (side: 'A' | 'B', value?: string) => void;
+  onSelectField: (field: FieldSelection) => void;
 }
 
 function SourcePreviewPane({
@@ -619,30 +927,22 @@ function SourcePreviewPane({
   title,
   documents,
   initialFilename,
-  highlightValue,
+  highlightVariants,
   highlightMode = 'none',
+  selectedField,
   side,
   activeSide,
   activeCheckId,
-  onSelectSide,
+  onSelectField,
 }: SourcePreviewPaneProps) {
   const [selectedFilename, setSelectedFilename] = useState(initialFilename ?? '');
-  const [selectedExtractedKey, setSelectedExtractedKey] = useState<string | null>(null);
   useEffect(() => {
     if (initialFilename) setSelectedFilename(initialFilename);
   }, [initialFilename]);
-  useEffect(() => {
-    setSelectedExtractedKey(null);
-  }, [activeCheckId, side]);
   const document = documents.find((item) => item.filename === selectedFilename) ?? documents[0];
   const extractedRows = document
-    ? Object.entries(document.extracted).filter(
-        ([key, value]) =>
-          key !== 'parse_warnings' &&
-          value !== '' &&
-          value !== null &&
-          value !== undefined &&
-          (!Array.isArray(value) || value.length > 0)
+    ? flattenExtractedRows(
+        document.extracted as unknown as Record<string, unknown>,
       )
     : [];
   const warnings = Array.isArray(document?.extracted.parse_warnings)
@@ -701,32 +1001,51 @@ function SourcePreviewPane({
               <div className="max-h-44 overflow-auto rounded border border-slate-200">
                 <table className="w-full text-[10px]">
                   <tbody className="divide-y divide-slate-100">
-                    {extractedRows.map(([key, value]) => {
+                    {extractedRows.map((row) => {
+                      const leafKey = fieldLeafKey(row.path);
+                      const rowSelected =
+                        selectedField?.side === side && selectedField.path === row.path;
+                      const counterpartFieldSelected =
+                        highlightMode === 'counterpart' &&
+                        selectedField !== null &&
+                        selectedField.side !== side &&
+                        (selectedField.path === row.path ||
+                          fieldLeafKey(selectedField.path) === leafKey);
                       const rowHighlighted =
-                        highlightMode !== 'none' && isValueRelevantToCheck(value, highlightValue);
-                      const rowSelected = activeSide === side && selectedExtractedKey === key;
+                        highlightMode !== 'none' &&
+                        (counterpartFieldSelected ||
+                          matchesAnyVariant(row.displayValue, highlightVariants));
                       return (
-                      <tr
-                        key={key}
-                        onClick={() => {
-                          setSelectedExtractedKey(key);
-                          onSelectSide(side, formatPreviewValue(value));
-                        }}
-                        className={`cursor-pointer ${rowSelected
-                          ? 'bg-blue-100 ring-2 ring-inset ring-blue-500'
-                          : rowHighlighted
-                            ? highlightMode === 'selected'
-                              ? 'bg-blue-100 ring-1 ring-inset ring-blue-400'
-                              : highlightMode === 'counterpart'
-                                ? 'bg-amber-100 ring-1 ring-inset ring-amber-400'
-                                : 'bg-red-50 ring-1 ring-inset ring-dof-crimson/40'
-                            : ''}`}
-                      >
-                        <th className="w-2/5 bg-slate-50 px-2 py-1 text-left font-medium text-slate-600">
-                          {key.replace(/_/g, ' ')}
-                        </th>
-                        <td className="break-words px-2 py-1 text-slate-800">{formatPreviewValue(value)}</td>
-                      </tr>
+                        <tr
+                          key={row.path}
+                          onClick={() => {
+                            onSelectField({
+                              side,
+                              key: row.fieldKey,
+                              path: row.path,
+                              value: row.value,
+                              displayValue: row.displayValue,
+                              filename: document?.filename,
+                            });
+                          }}
+                          className={`cursor-pointer ${rowSelected
+                            ? 'bg-blue-100 ring-2 ring-inset ring-blue-500'
+                            : rowHighlighted
+                              ? highlightMode === 'selected'
+                                ? 'bg-blue-100 ring-1 ring-inset ring-blue-400'
+                                : highlightMode === 'counterpart'
+                                  ? 'bg-amber-100 ring-1 ring-inset ring-amber-400'
+                                  : 'bg-red-50 ring-1 ring-inset ring-dof-crimson/40'
+                              : ''}`}
+                        >
+                          <th
+                            className="w-2/5 bg-slate-50 px-2 py-1 text-left font-medium text-slate-600"
+                            style={{ paddingLeft: 8 + row.depth * 14 }}
+                          >
+                            {row.label}
+                          </th>
+                          <td className="break-words px-2 py-1 text-slate-800">{row.displayValue}</td>
+                        </tr>
                       );
                     })}
                   </tbody>
@@ -750,7 +1069,8 @@ function SourcePreviewPane({
               key={document.id}
               sessionId={sessionId}
               document={document}
-              highlightText={highlightValue}
+              highlightVariants={highlightVariants}
+              highlightMode={highlightMode}
             />
           </div>
         </div>
@@ -778,7 +1098,7 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
   const [editAction, setEditAction] = useState('');
   const [activeCheckId, setActiveCheckId] = useState<string | null>(null);
   const [activeSide, setActiveSide] = useState<'A' | 'B' | null>(null);
-  const [selectedHighlightValue, setSelectedHighlightValue] = useState<string | null>(null);
+  const [selectedField, setSelectedField] = useState<FieldSelection | null>(null);
   const savedThresholds =
     (session.session.source_of_truth?.phase_fuzzy_thresholds as Record<string, number> | undefined) ?? {};
   const [phaseThresholds, setPhaseThresholds] = useState<Record<number, number>>(() => ({
@@ -794,7 +1114,7 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
   useEffect(() => {
     setActiveCheckId(null);
     setActiveSide(null);
-    setSelectedHighlightValue(null);
+    setSelectedField(null);
   }, [selectedPhase]);
 
   const phaseObj = session.phases.find((p) => p.phase_num === selectedPhase);
@@ -923,9 +1243,49 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
     (selectedPhase === 1 ? checks.find((c) => c.id === '1.4') : undefined) ??
     checks[0];
   const highlightMode = (side: 'A' | 'B'): HighlightMode => {
-    if (!activeCheckId) return 'none';
+    if (!activeCheckId && !selectedField) return 'none';
     if (!activeSide) return 'neutral';
     return activeSide === side ? 'selected' : 'counterpart';
+  };
+  const checkVariantsA = extractHighlightTerms(activeCheck?.giá_trị_A);
+  const checkVariantsB = extractHighlightTerms(activeCheck?.giá_trị_B);
+  const highlightVariantsA = selectedField
+    ? selectedField.side === 'A'
+      ? buildHighlightVariants(selectedField.value)
+      : counterpartVariantsForField(activeCheck?.giá_trị_A, selectedField.key)
+    : checkVariantsA;
+  const highlightVariantsB = selectedField
+    ? selectedField.side === 'B'
+      ? buildHighlightVariants(selectedField.value)
+      : counterpartVariantsForField(activeCheck?.giá_trị_B, selectedField.key)
+    : checkVariantsB;
+
+  const handleSelectField = (field: FieldSelection) => {
+    const hasFieldLabel = (check: AuditCheck) =>
+      checkTextHasFieldLabel(check.giá_trị_A, field.key) ||
+      checkTextHasFieldLabel(check.giá_trị_B, field.key);
+    const matchesSideFile = (check: AuditCheck) => {
+      if (!field.filename) return true;
+      const raw = field.side === 'A' ? check.source_file_1 : check.source_file_2;
+      return (raw ?? '')
+        .split(';')
+        .map((name) => name.trim())
+        .includes(field.filename);
+    };
+    const current = checks.find((check) => check.id === activeCheckId);
+    const matchingLabel = checks.filter(hasFieldLabel);
+    const preferred =
+      current && hasFieldLabel(current) && matchesSideFile(current)
+        ? current
+        : matchingLabel.find(matchesSideFile) ??
+          matchingLabel[0] ??
+          current ??
+          activeCheck;
+    setSelectedField(field);
+    setActiveSide(field.side);
+    if (preferred?.id) {
+      setActiveCheckId(preferred.id);
+    }
   };
 
   return (
@@ -1140,15 +1500,13 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
                 title={selectedPhase === 1 && activeCheck?.id === '1.4' ? 'Nguồn A • Commercial Invoice' : 'Nguồn A • Chứng từ gốc (Report / PO)' }
                 documents={sourceDocumentsA}
                 initialFilename={activeCheck?.source_file_1?.split(';')[0]?.trim()}
-                highlightValue={selectedHighlightValue || activeCheck?.giá_trị_A}
+                highlightVariants={highlightVariantsA}
                 highlightMode={highlightMode('A')}
+                selectedField={selectedField}
                 side="A"
                 activeSide={activeSide}
                 activeCheckId={activeCheckId}
-                onSelectSide={(side, value) => {
-                  setActiveSide(side);
-                  if (value) setSelectedHighlightValue(value);
-                }}
+                onSelectField={handleSelectField}
               />
               <SourcePreviewPane
                 key={`${selectedPhase}-source-b`}
@@ -1156,15 +1514,13 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
                 title={selectedPhase === 1 && activeCheck?.id === '1.4' ? 'Nguồn B • BOL' : 'Nguồn B • Chứng từ đối chiếu'}
                 documents={sourceDocumentsB}
                 initialFilename={activeCheck?.source_file_2?.split(';')[0]?.trim()}
-                highlightValue={selectedHighlightValue || activeCheck?.giá_trị_B}
+                highlightVariants={highlightVariantsB}
                 highlightMode={highlightMode('B')}
+                selectedField={selectedField}
                 side="B"
                 activeSide={activeSide}
                 activeCheckId={activeCheckId}
-                onSelectSide={(side, value) => {
-                  setActiveSide(side);
-                  if (value) setSelectedHighlightValue(value);
-                }}
+                onSelectField={handleSelectField}
               />
             </div>
           </div>
@@ -1214,6 +1570,7 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
                     onClick={() => {
                       setActiveCheckId(c.id);
                       setActiveSide(null);
+                      setSelectedField(null);
                     }}
                     className={`cursor-pointer align-top transition-colors ${
                       activeCheck?.id === c.id ? 'bg-blue-50/60' : 'hover:bg-slate-50/70'
@@ -1230,6 +1587,7 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
                         event.stopPropagation();
                         setActiveCheckId(c.id);
                         setActiveSide('A');
+                        setSelectedField(null);
                       }}
                       className={`cursor-pointer py-2.5 px-3 max-w-[240px] break-words transition-colors ${
                         activeCheck?.id === c.id && activeSide === 'A'
@@ -1247,6 +1605,7 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
                         event.stopPropagation();
                         setActiveCheckId(c.id);
                         setActiveSide('B');
+                        setSelectedField(null);
                       }}
                       className={`cursor-pointer py-2.5 px-3 max-w-[240px] break-words transition-colors ${
                         activeCheck?.id === c.id && activeSide === 'B'

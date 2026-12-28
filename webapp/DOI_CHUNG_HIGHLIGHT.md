@@ -2,57 +2,61 @@
 
 ## Mục đích
 
-Giao diện audit dùng hai khung preview nguồn để người dùng đối chiếu dữ liệu trái/phải. Khi bấm vào một dòng hoặc một ô dữ liệu, hệ thống tô sáng đồng thời vùng tương ứng ở hai bên để tránh phải so sánh bằng mắt giữa các file khác nhau.
+Giao diện audit dùng hai khung preview nguồn để người dùng đối chiếu dữ liệu trái/phải. Khi bấm vào một dòng/cột trong bảng đối chứng hoặc một trường dữ liệu đã parse, hệ thống tô sáng vùng tương ứng ở preview file gốc và tự cuộn tới đúng vị trí cần xem.
 
 ## Luồng tương tác
 
-1. Người dùng chạy một phase và chọn một dòng trong bảng đối chứng.
-2. Khi bấm vào dòng:
+1. Người dùng chạy một phase và mở khung **Preview đối chứng hai nguồn**.
+2. Khi bấm vào một dòng trong bảng đối chứng:
    - Hàng được chọn nhận nền xanh nhạt.
    - Hai khung preview nguồn được đánh dấu nhẹ.
-   - Các dòng dữ liệu parse có giá trị trùng với dòng kiểm tra được tô sáng.
-3. Khi bấm vào ô **Nguồn A**:
-   - Ô Nguồn A nhận màu xanh dương.
-   - Khung preview Nguồn A nhận ring xanh dương.
-   - Khung preview Nguồn B nhận ring vàng cam để báo vùng đối chứng.
-   - Các dòng parse ở hai khung được tô màu theo cùng trạng thái.
-4. Khi bấm vào ô **Nguồn B**:
+   - Các giá trị trong `giá_trị_A` / `giá_trị_B` được tách theo nhãn (`Qty=`, `N.W.=`, `G.W.=`, `CNTR=`, `SEAL=`, ...) và tô sáng trong preview.
+3. Khi bấm vào một dòng trong bảng **Dữ liệu đã parse**:
+   - Dòng được chọn nhận nền xanh dương.
+   - Preview file nguồn đó tô sáng giá trị tương ứng (kể cả khác định dạng số/ngày) và tự cuộn tới vùng tô.
+   - Phía đối chứng: dòng cùng trường (ví dụ cùng `gross_weight_kg`) được tô màu vàng cam; preview phía đối chứng tô giá trị counterpart tương ứng trong chuỗi check đang chọn và tự chuyển trang/sheet/cuộn tới vùng tô.
+   - Với field dạng danh sách object (`container_rows`, `lot_rows`, `container_seal_pairs`, `bol_table_rows`): bảng parse hiển thị thêm các dòng con; bấm vào dòng con nào sẽ highlight đúng giá trị con đó.
+4. Khi bấm vào ô **Nguồn A** hoặc **Nguồn B** trong bảng check:
    - Màu xanh dương và vàng cam được đảo ngược.
-   - Nguồn B là ô đang chọn, Nguồn A là vùng đối chứng.
+   - Selection cũ từ bảng parse được xóa để tránh tô sáng stale.
+   - Preview hai phía nhận giá trị từ đúng vế check.
 
 ## Quy tắc tô sáng
 
-- Chỉ các dòng parse có giá trị xuất hiện trong `giá_trị_A` hoặc `giá_trị_B` của check đang chọn mới được tô.
-- Giá trị rất ngắn (dưới 2 ký tự) không được dùng để so khớp nhằm tránh tô nhầm.
-- Chuỗi được chuẩn hóa về chữ hoa và bỏ khoảng trắng đầu/cuối trước khi so khớp.
-- Với check ghép nhiều trường như `Qty`, `N.W.`, `G.W.`, `CNTR`, `SEAL`, từng giá trị parse riêng lẻ vẫn có thể được tô nếu nó nằm trong chuỗi check.
-- Nếu không có dòng parse nào khớp, khung preview vẫn được tô để người dùng biết cặp nguồn đang được đối chứng.
+- Chuẩn hóa khi so khớp (không phân biệt hoa/thường, gộp khoảng trắng):
+  - **Số**: `29400` khớp `29,400`, `29,400.00`, `29400.00`, `29400.000`; `26577.6` khớp `26,577.60`.
+  - **Ngày**: `2026-12-18` khớp `18/12/2026`, `18/DEC/2026`, `18 DEC 2026`, `2026/12/18`.
+  - **Danh sách**: chuỗi ngăn bởi `;`, `|`, ` / ` được tách thành từng giá trị con để tô riêng.
+- Giá trị rất ngắn (dưới 2 ký tự) và chuỗi `THIẾU` không dùng để tô.
+- Với giá trị số, tránh tô nhầm vào số dài hơn (ví dụ `29` không tô vào `299`).
+- Tô **tất cả** lần xuất hiện trong tài liệu, không chỉ lần đầu; xử lý giá trị bị Word tách nhiều run text.
+- Màu:
+  - **Xanh dương**: bên đang chọn / giá trị local.
+  - **Vàng cam**: bên đối chứng / counterpart.
+  - Khung preview cũng có ring xanh dương (selected) hoặc vàng cam (counterpart).
 
-## Màu sắc
+## Hành vi tự động theo loại preview
 
-| Trạng thái | Màu | Ý nghĩa |
-| --- | --- | --- |
-| Ô đang chọn | Xanh dương | Người dùng vừa bấm bên này |
-| Vùng đối chứng | Vàng cam | Bên còn lại cần kiểm tra tương ứng |
-| Chọn cả dòng | Xanh nhạt + viền đỏ nhạt | Đang xem cặp check nhưng chưa chọn bên nào |
-| Không chọn | Viền xám thường | Không có liên kết highlight |
+- **DOCX**: highlight trong toàn bộ tài liệu, bỏ mark cũ khi đổi lựa chọn (không tải lại file), cuộn viewport tới mark đầu tiên.
+- **Excel (`SpreadsheetPreview`)**: so khớp từng ô; tự chuyển đúng sheet và trang (200 dòng/trang) chứa giá trị đầu tiên; cuộn ô được tô vào giữa khung.
+- **PDF có text layer**: quét text các trang để tự chuyển tới trang chứa giá trị; `customTextRenderer` tô các đoạn text khớp; cuộn tới mark đầu tiên.
+- **Ảnh/scan (PNG/JPG/TIFF/PDF không text layer)**: hiển thị thông báo file không có tọa độ OCR nên không tô chính xác trên ảnh; dữ liệu parse ở bảng trên vẫn được tô/đối chiếu.
 
 ## Phạm vi theo phase
 
-- Phase 0: highlight các nguồn parse và source of truth.
-- Phase 2: highlight số invoice/date, shipper, consignee, quantity, weight, unit price và total.
-- Phase 3: highlight port/loading/destination/discharge giữa Report và BOL/Phyto/CO.
-- Phase 6: highlight MFG/BBD và số thùng giữa Report và Shelf Life.
-- Phase 7:
-  - `7.1`: Excel Contract ↔ Phyto.
-  - `7.2`: CO ↔ BOL.
-  - `7.3`: CO ↔ Contract workbook.
+- Phase 1: highlight Container/Seal giữa Commercial Invoice và BOL.
+- Phase 2: highlight Qty, N.W., G.W., Unit Price, Total, ngày invoice.
+- Phase 3: highlight cảng, lộ trình, tàu.
+- Phase 4: highlight MFG, Qty, tổng N.W./G.W. giữa Report ↔ Shelf Life/BBD ↔ Contract/Excel ↔ BOL.
+- Phase 5: highlight tên hàng/N.W./G.W. giữa IPO/Contract với Phyto.
+- Phase 6: highlight ngày đi, cảng dỡ, tàu giữa CO và BOL.
+- Phase 7: highlight cảng/lộ trình giữa CO và Contract.
 
-Các check này thuộc luồng active `0 → 2 → 3 → 6 → 7`; P5 và P8 không còn là bước điều hướng.
+Các check mới cho tổng N.W./G.W. dùng cùng cơ chế: bấm `gross_weight_kg` ở bảng parse sẽ tô giá trị tương ứng trong cả hai preview (ví dụ `29,400.00` bên Report DOCX và `28812` bên Excel/BOL).
 
 ## Giới hạn
 
-- Với PDF có text layer, DOCX và Excel, preview gốc có thể tô đậm trực tiếp theo giá trị check.
-- Với ảnh scan/PDF scan không có text layer, hiệu ứng được áp dụng ở bảng dữ liệu parse; nếu OCR không cung cấp tọa độ vùng thì chưa thể tô đúng ô/vùng trên ảnh gốc.
-- Nếu OCR trả về sai chính tả hoặc thiếu text, dòng parse có thể không khớp; người dùng vẫn có thể mở file gốc để xác thực thủ công.
-- Khi chuyển sang phase khác, trạng thái highlight được reset để tránh giữ sai check của phase cũ.
+- PDF scan/ảnh không có tọa độ OCR chi tiết từng từ nên chưa thể vẽ hộp tô chính xác lên ảnh; cần bổ sung OCR bounding boxes nếu muốn hỗ trợ đầy đủ.
+- Với PDF mà giá trị bị chia cắt thành nhiều text item khác nhau, việc tô có thể tô từng phần; trang chứa giá trị vẫn được tự chuyển tới.
+- Nếu giá trị không tồn tại trong tài liệu gốc (ví dụ dữ liệu check nhập tay hoặc file bị OCR sai), preview sẽ không tìm thấy mark và không cuộn.
+- Khi chuyển phase hoặc chọn check khác, selection cũ được reset để tránh giữ sai highlight của check cũ.
