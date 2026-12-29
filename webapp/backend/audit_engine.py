@@ -1164,29 +1164,8 @@ def run_phase(
             "po",
         )
         checks.append(
-            _check_exact(
-                "1.5",
-                _compose_labeled(
-                    [
-                        ("Qty", contract_1.get("quantity_cases")),
-                        ("Price", contract_1.get("unit_price")),
-                        ("Total", contract_1.get("total_amount")),
-                    ]
-                ),
-                _compose_labeled(
-                    [
-                        ("Qty", po_1.get("quantity_cases")),
-                        ("Price", po_1.get("unit_price")),
-                        ("Total", po_1.get("total_amount")),
-                    ]
-                ),
-                "Contract/Report ↔ PO/IPO (Qty, Unit Price, Total Amount)",
-                "Contract / PO",
-            )
-        )
-        checks.append(
             _check_fuzzy(
-                "1.6",
+                "1.5",
                 contract_1.get("commodity_name"),
                 po_1.get("commodity_name"),
                 "Contract/Report ↔ PO/IPO (Tên hàng)",
@@ -1196,14 +1175,14 @@ def run_phase(
         )
         checks.append(
             _check_date_exact(
-                "1.7",
+                "1.6",
                 contract_1.get("contract_date"),
                 po_1.get("po_date"),
                 "Contract/Report ↔ PO/IPO (Ngày PO / Ngày hợp đồng)",
                 "Contract / PO",
             )
         )
-        for check_id in ("1.5", "1.6", "1.7"):
+        for check_id in ("1.5", "1.6"):
             check_sources[check_id] = (
                 contract_1_files,
                 po_1_files,
@@ -1854,33 +1833,7 @@ def run_phase(
                     "Trung bình",
                 )
             )
-            checks.append(
-                _check_group(
-                    "6.5",
-                    [
-                        {
-                            "label": "Container",
-                            "a": sorted(set(_container_numbers(report_src))),
-                            "b": sorted(set(_container_numbers(lot_list))),
-                            "mode": "set",
-                        }
-                    ],
-                    "Report ↔ Shelf Life (Container No)",
-                    "Report / Shelf Life",
-                    "Trung bình",
-                )
-            )
-            checks.append(
-                _check_date_exact(
-                    "6.6",
-                    report_src.get("etd"),
-                    lot_list.get("departure_date"),
-                    "Report ↔ Shelf Life (ETD)",
-                    "Report / Shelf Life",
-                    "Trung bình",
-                )
-            )
-            for check_id in ("6.3", "6.4", "6.5", "6.6"):
+            for check_id in ("6.3", "6.4"):
                 check_sources[check_id] = (
                     report_files,
                     lot_files,

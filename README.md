@@ -61,10 +61,10 @@ flowchart TD
     C --> D["Backend Parse toàn bộ chứng từ\n(Excel / PDF Text / OCR / DOCX)"]
     D --> E{"Nhánh Đối tác"}
 
-    E -->|SAM| S["P1: Chuẩn bị -> P2: Contract/INV -> P3: Cảng/IPO\n-> P4: Report/Shelf Life (1 hoặc 2 file)\n-> P5: Phyto -> P6: CO/BOL -> P7: CO/Contract"]
-    E -->|DOLLARAMA| DL["P1: PO/SO -> P2: Contract/INV/PKL -> P3: Cảng/Tàu\n-> P4: BOL/PKL -> P5: COA/Lot -> P6: CO CPTPP"]
-    E -->|DAN-D FOOD| DD["P1: POs -> P2: Contract/P Inv/INV -> P3: Cảng/Tàu\n-> P4: Telex HBL/PKL -> P5: CO CPTPP"]
-    E -->|LOBLAW| LB["P1: PO/SODO -> P2: Contract/P Inv/INV\n-> P3: Cảng/Tàu -> P4: FCR/PKL"]
+    E -->|SAM| S["P1: Contract/Report ↔ PO/IPO -> P2: Contract ↔ Invoice/Excel\n-> P3: Commercial Invoice ↔ BOL -> P4: Contract/Excel ↔ BOL\n-> P5: Contract/Excel ↔ Phyto -> P6: Report ↔ Shelf Life/BBD\n-> P7: Report ↔ Contract/Excel -> P8: PO/IPO ↔ Phyto\n-> P9: CO ↔ BOL -> P10: CO ↔ Contract/Excel"]
+    E -->|DOLLARAMA| DL["P1: Contract ↔ Invoice -> P2: Contract ↔ Excel PKL\n-> P3: SO/PO ↔ Excel PKL -> P4: Invoice ↔ BOL\n-> P5: PKL ↔ BOL -> P6: Excel PKL ↔ PKL\n-> P7: COA ↔ Lot Code List -> P8: CO ↔ Invoice"]
+    E -->|DAN-D FOOD| DD["P1: Contract ↔ Invoice -> P2: Contract ↔ Excel P Inv\n-> P3: PO ↔ Contract -> P4: Invoice ↔ Telex HBL\n-> P5: PKL ↔ Telex HBL -> P6: Excel P Inv ↔ PKL\n-> P7: CO ↔ Invoice"]
+    E -->|LOBLAW| LB["P1: Contract ↔ Invoice -> P2: Contract ↔ Excel P Inv\n-> P3: Excel P Inv ↔ FCR -> P4: PKL ↔ FCR\n-> P5: Contract ↔ PKL"]
 
     S & DL & DD & LB --> F["Step 2: Chạy tuần tự hoặc Chạy toàn bộ\n(Cho phép chỉnh ngưỡng Fuzzy % từng Phase)"]
     F --> G["Step 3: Tổng hợp Báo cáo & Xuất Excel"]
@@ -103,3 +103,43 @@ flowchart TD
    cd webapp\frontend
    npm.cmd run desktop:build
    ```
+5. **Chạy lại bộ 50 case fault-injection (EX2612-107)**:
+   ```powershell
+   python "Test\EX2612-107 fault injection 50\_tools\verify_cases.py"
+   ```
+
+---
+
+## 5. Quy tắc audit & cập nhật kiểm chứng
+
+### 5.1. Cấu trúc cặp cố định (Fixed Pair)
+Mỗi phase chỉ đối chiếu đúng một cặp chứng từ cố định, không tự xoay sang loại chứng từ khác khi thiếu file:
+
+| Phase | Cặp cố định A ↔ B | Check hiện có |
+|---|---|---|
+| SAM P1 | Contract/Report ↔ PO/IPO | `1.1–1.4` (bộ chứng từ, SoT, parser, IPO No), `1.5` tên hàng, `1.6` ngày PO/HĐ |
+| SAM P2 | Contract/Report ↔ Excel Invoice-PL / Commercial Invoice | `2.1–2.4` Contract↔Excel, `2.5` ngày HĐ, `2.6` số HĐ/PO/Invoice, `2.7–2.9` Excel/Contract↔CI |
+| SAM P3 | Commercial Invoice ↔ BOL | `3.1` Container/Seal, `3.2` Qty, `3.3` G.W., `3.4` cảng dỡ/nơi giao |
+| SAM P4 | Contract/Excel ↔ BOL | `4.1–4.2` cảng, `4.3` G.W., `4.4` PO#, `4.5` Qty, `4.6` tên tàu |
+| SAM P5 | Contract/Excel ↔ Phyto | `5.1` cảng dỡ, `5.2` N.W./G.W., `5.3` PO/Contract No, `5.4` Qty |
+| SAM P6 | Report ↔ Shelf Life/BBD | `6.1` MFG, `6.2` Qty, `6.3` BBD, `6.4` Lot |
+| SAM P7 | Report ↔ Contract/Excel | `7.1` tổng N.W./G.W., `7.2` số HĐ/PO/Invoice/ngày HĐ |
+| SAM P8 | PO/IPO ↔ Phyto | `8.1` tên hàng (giữ FAIL trên mẫu theo nghiệp vụ), `8.2` Qty, `8.3` PO# |
+| SAM P9 | CO ↔ BOL | `9.1` ngày đi/cảng/tàu, `9.2` G.W., `9.3` Qty |
+| SAM P10 | CO ↔ Contract/Excel | `10.1` cảng, `10.2` G.W., `10.3` Invoice No, `10.4` ngày HĐ, `10.5` Qty, `10.6` Exporter/Importer↔Seller/Buyer |
+
+### 5.2. Quy tắc so sánh & điểm lưu ý
+- **Số/trọng lượng:** không dùng fuzzy; cân nặng làm tròn 2 chữ số thập phân, dung sai `0.005 kg` (lệch `0.01 kg` bị FAIL).
+- **Cảng:** chuẩn hóa bỏ quốc gia/thành phố (`SHEKOU (CHINA)` ≡ `SHEKOU, CHINA` ≡ `SHEKOU`) và so khớp chính xác, không còn fuzzy 50%.
+- **Fuzzy text:** có chặn lệch token số (ví dụ `MY PHUOC 3` vs `4`, `1.1` vs `1.0`) dù độ giống chữ cao.
+- **P6 single-file:** nếu thiếu 1 trong 2 nguồn Report/Shelf Life thì `6.1/6.2` vẫn giữ chế độ 1 file (PASS) và `6.3/6.4` chỉ chạy khi có đủ 2 nguồn.
+- **Check `8.1`:** cố ý giữ FAIL trên bộ mẫu hiện tại (tên hàng PO và Phyto khác cách mô tả); không tự động normalize để thành PASS.
+- **Parser:** đã bỏ hardcode cảng/HS code; CO parse đủ vessel/ngày HĐ/qty; Phyto parse thêm qty; BOL parse thêm PO#; Report parse thêm ETD/lot; Excel lệch dòng `TOTAL` → `PARSE_PARTIAL` để `1.3` bắt.
+- **Báo cáo:** `report_service` trả thêm `completeness_rate`, `overall_status` (`PASS`/`REVIEW`/`INCOMPLETE`), `unconfirmed_phases`, `logic_version`; UI hiển thị cảnh báo đỏ/amber nếu còn `THIẾU` hoặc phase chưa xác nhận.
+- **Session cũ:** `profile_version` gồm `AUDIT_LOGIC_VERSION` + định nghĩa phase → tự reset khi logic/phase thay đổi.
+
+### 5.3. Kiểm chứng gần nhất
+- Backend: `python -m pytest -q` → **33 passed**.
+- Frontend: `npm.cmd run build` → pass.
+- Desktop exe: `npm.cmd run desktop:build` → pass; file `webapp/release/DOF-Export-Audit.exe`.
+- Bộ 50 case `Test\EX2612-107 fault injection 50\`: **49/50 bắt được**; case duy nhất còn bỏ sót là `case_08_consignee_missing_period` (`Ltd.` → `Ltd`, lỗi dấu câu được fuzzy chấp nhận). Baseline EX2612-107: 49 PASS, 1 FAIL có chủ đích (`8.1`).
