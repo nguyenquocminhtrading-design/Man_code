@@ -67,6 +67,7 @@ export interface PhaseDef {
   num: number;
   name: string;
   desc: string;
+  has_fuzzy?: boolean;
 }
 
 export interface SessionDetail {
@@ -76,6 +77,7 @@ export interface SessionDetail {
   phases: PhaseResult[];
   phase_definitions: PhaseDef[];
   doc_types: DocTypeMeta[];
+  default_thresholds?: Record<string, number>;
 }
 
 export interface FinalReport {

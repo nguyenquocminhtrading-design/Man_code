@@ -1002,9 +1002,9 @@ def test_partner_workflows_sample_end_to_end() -> None:
     assert partners["dan_d_food"]["short_name"] == "LONDON DRUG"
 
     for partner_id, expected_phases in (
-        ("dollarama", [1, 2, 3, 4, 5, 6]),
-        ("dan_d_food", [1, 2, 3, 4, 5]),
-        ("loblaw", [1, 2, 3, 4]),
+        ("dollarama", [1, 2, 3, 4, 5, 6, 7, 8]),
+        ("dan_d_food", [1, 2, 3, 4, 5, 6, 7]),
+        ("loblaw", [1, 2, 3, 4, 5]),
     ):
         r = client.post(f"/api/sessions/load-sample?partner_id={partner_id}")
         assert r.status_code == 200, f"{partner_id}: {r.text}"
@@ -1049,18 +1049,22 @@ def test_partner_workflows_sample_end_to_end() -> None:
                 if doc["filename"] == "PKL EX2611-33 Dollarama.xls"
             )["extracted"]
             assert pkl_xls["applicant"] == "DOLLARAMA L.P."
-            assert "1.2" not in checks_by_phase[1]
+            assert set(checks_by_phase[1]) == {"1.1", "1.2", "1.3", "1.4", "1.5", "1.6"}
+            assert checks_by_phase[2]["2.1"]["status"] == "PASS"
             assert checks_by_phase[2]["2.2"]["status"] == "PASS"
+            assert checks_by_phase[2]["2.3"]["status"] == "PASS"
+            assert "Qty=3635" in checks_by_phase[2]["2.3"]["giá_trị_A"]
             assert checks_by_phase[2]["2.4"]["status"] == "PASS"
-            assert "Qty=3635" in checks_by_phase[2]["2.4"]["giá_trị_A"]
-            assert checks_by_phase[2]["2.5"]["status"] == "PASS"
+            assert checks_by_phase[3]["3.1"]["status"] == "PASS"
             assert (
                 "PO# (2 chiều)=4510559492, 4510559493"
-                in checks_by_phase[2]["2.5"]["giá_trị_A"]
+                in checks_by_phase[3]["3.1"]["giá_trị_A"]
             )
-            assert "QTY=3635" in checks_by_phase[2]["2.5"]["giá_trị_A"]
-            assert checks_by_phase[4]["4.1"]["status"] == "PASS"
-            assert "SEAL=VN33536AW" in checks_by_phase[4]["4.1"]["giá_trị_A"]
+            assert checks_by_phase[5]["5.1"]["status"] == "PASS"
+            assert "SEAL=VN33536AW" in checks_by_phase[5]["5.1"]["giá_trị_A"]
+            assert "6.1" in checks_by_phase[6]
+            assert "7.1" in checks_by_phase[7]
+            assert "8.1" in checks_by_phase[8]
 
         elif partner_id == "dan_d_food":
             assert "LONDON DRUG" in detail["session"]["title"]
@@ -1083,15 +1087,30 @@ def test_partner_workflows_sample_end_to_end() -> None:
             )["extracted"]
             assert pkl["quantity_cases"] == 2702
             assert pkl["gross_weight_kg"] == 17077.9
-            composite = checks_by_phase[3]["3.3"]
+            assert set(checks_by_phase[1]) == {
+                "1.1",
+                "1.2",
+                "1.3",
+                "1.4",
+                "1.5",
+                "1.6",
+                "1.7",
+            }
+            assert "Total=" not in checks_by_phase[2]["2.2"]["giá_trị_A"]
+            assert checks_by_phase[3]["3.1"]["status"] == "PASS"
+            assert "310845" in checks_by_phase[3]["3.1"]["source_file_1"]
+            assert "303549" not in checks_by_phase[3]["3.1"]["source_file_1"]
+            composite = checks_by_phase[5]["5.3"]
             assert "Seal No=FX49763067" in composite["giá_trị_A"]
             assert "PO Number=310845" in composite["giá_trị_A"]
             assert "Ocean Vessel=MSC ROMA UK647A" in composite["giá_trị_A"]
             assert "Quantity=2702" in composite["giá_trị_A"]
             assert composite["status"] == "FAIL"
             assert "Ocean Vessel: lệch" in composite["bằng_chứng"]
-            assert checks_by_phase[4]["4.1"]["status"] == "PASS"
-            assert checks_by_phase[4]["4.2"]["status"] == "PASS"
+            assert checks_by_phase[5]["5.1"]["status"] == "PASS"
+            assert checks_by_phase[5]["5.2"]["status"] == "PASS"
+            assert "6.1" in checks_by_phase[6]
+            assert "7.1" in checks_by_phase[7]
 
         elif partner_id == "loblaw":
             contract = next(
@@ -1118,8 +1137,18 @@ def test_partner_workflows_sample_end_to_end() -> None:
             assert fcr["means_of_transport"] == "ONE MILLAU 0048E"
             assert fcr["on_board_date"] == "2026-12-11"
             assert set(fcr["po_numbers"]) == {"488665675635261002"}
-            assert set(checks_by_phase[1]) == {"1.1", "1.3"}
-            assert checks_by_phase[1]["1.1"]["status"] == "PASS"
+            assert set(checks_by_phase[1]) == {
+                "1.1",
+                "1.2",
+                "1.3",
+                "1.4",
+                "1.5",
+                "1.6",
+                "1.7",
+                "1.8",
+            }
+            assert checks_by_phase[1]["1.4"]["status"] == "PASS"
+            assert checks_by_phase[2]["2.1"]["status"] == "PASS"
             assert set(checks_by_phase[3]) == {"3.1"}
             p3 = checks_by_phase[3]["3.1"]
             assert p3["status"] == "PASS"
@@ -1133,6 +1162,7 @@ def test_partner_workflows_sample_end_to_end() -> None:
             assert "Gross Weight=18458.88" in p4["giá_trị_A"]
             assert "Means of Transport=ONE MILLAU 0048E" in p4["giá_trị_A"]
             assert "ETD ↔ Onboard=2026-12-11" in p4["giá_trị_A"]
+            assert "5.1" in checks_by_phase[5]
 
         rep = client.get(f"/api/sessions/{sid}/report")
         assert rep.status_code == 200
@@ -1256,9 +1286,9 @@ def test_missing_ipo_bol_invoice_still_allows_all_partners() -> None:
 
     for partner_id, phases in (
         ("sam", list(range(1, 11))),
-        ("dollarama", [1, 2, 3, 4, 5, 6]),
-        ("dan_d_food", [1, 2, 3, 4, 5]),
-        ("loblaw", [1, 2, 3, 4]),
+        ("dollarama", [1, 2, 3, 4, 5, 6, 7, 8]),
+        ("dan_d_food", [1, 2, 3, 4, 5, 6, 7]),
+        ("loblaw", [1, 2, 3, 4, 5]),
     ):
         created = client.post(
             "/api/sessions",
@@ -1327,8 +1357,8 @@ def test_missing_co_and_phyto_flags_only_and_allows_all_phases() -> None:
     client = TestClient(app)
     expected_missing_checks = {
         "sam": {"5.1", "5.2", "8.1", "9.1", "10.1", "10.2"},
-        "dollarama": {"6.1", "6.2"},
-        "dan_d_food": {"5.1", "5.2"},
+        "dollarama": {"8.1", "8.2"},
+        "dan_d_food": {"7.1", "7.2"},
         "loblaw": set(),
     }
     for partner_id, expected_missing in expected_missing_checks.items():
@@ -1402,7 +1432,7 @@ def test_role_rotation_uses_equivalent_files_but_never_self_compares() -> None:
     assert by_id["2.5"]["source_file_1"].endswith(".xls")
     assert by_id["2.5"]["source_file_2"] == "Report50001v10.docx"
 
-    # Partner: thiếu Packing List PDF thì dùng Commercial Invoice thay thế.
+    # Partner (Phương án A strict pair): thiếu Packing List PDF thì cặp Packing List ↔ Telex HBL phải THIẾU.
     partner_docs = {
         "contract_word": doc("Contract.xls", contract_no="C1", po_no="PO1"),
         "commercial_invoice": doc(
@@ -1423,12 +1453,13 @@ def test_role_rotation_uses_equivalent_files_but_never_self_compares() -> None:
         ),
     }
     partner_checks, _ = run_phase(
-        4, partner_docs, {"partner_id": "dan_d_food"}
+        5, partner_docs, {"partner_id": "dan_d_food"}
     )
     partner_by_id = {check["id"]: check for check in partner_checks}
-    assert partner_by_id["4.1"]["status"] == "PASS"
-    assert partner_by_id["4.2"]["status"] == "PASS"
-    assert partner_by_id["4.1"]["source_file_1"] == "INV.pdf"
+    assert partner_by_id["5.1"]["status"] == "THIẾU"
+    assert partner_by_id["5.2"]["status"] == "THIẾU"
+    assert partner_by_id["5.3"]["status"] == "THIẾU"
+    assert partner_by_id["5.1"]["source_file_1"].startswith("Thiếu file:")
 
     # Chỉ có 1 file duy nhất cho cả 2 vai trò: phải là THIẾU, không được tự so với chính nó.
     single_excel = {
@@ -1460,3 +1491,77 @@ def test_role_rotation_uses_equivalent_files_but_never_self_compares() -> None:
         4, single_bol, {"partner_id": "loblaw"}
     )
     assert all(check["status"] == "THIẾU" for check in single_partner_checks)
+
+
+def test_canonical_multifile_po_matching_for_london_drug() -> None:
+    base = empty_extracted()
+
+    def doc(filename: str, **fields) -> dict:
+        return {
+            "filename": filename,
+            "filenames": [filename],
+            "extracted": {**base, **fields},
+        }
+
+    docs_by_type = {
+        "contract_word": doc(
+            "Contract EX2611-34.xls",
+            po_no="310845",
+            po_numbers=["310845"],
+        ),
+        "po_customer": {
+            "filename": "PO#303549.pdf; PO#310845.pdf",
+            "filenames": ["PO#303549.pdf", "PO#310845.pdf"],
+            "extracted": {**base, "po_no": "303549", "po_numbers": ["303549", "310845"]},
+            "documents": [
+                doc("PO#303549.pdf", po_no="303549", po_numbers=["303549"]),
+                doc("PO#310845.pdf", po_no="310845", po_numbers=["310845"]),
+            ],
+        },
+    }
+    checks, _ = run_phase(3, docs_by_type, {"partner_id": "dan_d_food"})
+    by_id = {c["id"]: c for c in checks}
+    assert by_id["3.1"]["status"] == "PASS"
+    assert by_id["3.1"]["source_file_1"] == "PO#310845.pdf"
+    assert by_id["3.1"]["source_file_2"] == "Contract EX2611-34.xls"
+
+
+def test_stale_session_resets_when_profile_version_changes() -> None:
+    import json
+    from database import get_connection
+
+    client = TestClient(app)
+    created = client.post(
+        "/api/sessions",
+        json={
+            "title": "stale profile test",
+            "source_of_truth": {"partner_id": "dollarama"},
+        },
+    )
+    assert created.status_code == 200
+    detail = created.json()
+    sid = detail["session"]["id"]
+    assert detail["default_thresholds"]["4"] == 50.0 or detail["default_thresholds"][4] == 50.0
+
+    # Simulate an older session with stale profile_version and confirmed phase.
+    with get_connection() as conn:
+        conn.execute(
+            """
+            UPDATE audit_sessions
+            SET source_of_truth_json = ?, current_phase = 5, status = 'DONE'
+            WHERE id = ?
+            """,
+            (json.dumps({"partner_id": "dollarama", "profile_version": "legacy"}), sid),
+        )
+        conn.execute(
+            "UPDATE phase_results SET confirmed = 1, status = 'PASS' WHERE session_id = ?",
+            (sid,),
+        )
+
+    refreshed = client.get(f"/api/sessions/{sid}")
+    assert refreshed.status_code == 200
+    refreshed_data = refreshed.json()
+    assert refreshed_data["session"]["current_phase"] == 1
+    assert refreshed_data["session"]["status"] == "IN_PROGRESS"
+    assert len(refreshed_data["phases"]) == 8
+    assert all(p["confirmed"] == 0 for p in refreshed_data["phases"])

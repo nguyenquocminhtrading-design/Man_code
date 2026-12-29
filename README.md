@@ -1,10 +1,10 @@
 # DOF Export Document Audit — Hệ thống Đối chiếu Chứng từ Xuất khẩu
 
 Ứng dụng Desktop / Web offline hỗ trợ kiểm tra, đối chiếu tự động bộ chứng từ xuất khẩu cho **4 đối tác**:
-- **SAM'S CLUB** (`sam`) — `Docs IPO26102600008` (P1 → P7)
-- **DOLLARAMA L.P.** (`dollarama`) — `EX2611-33` (P1 → P6)
-- **DAN-D FOODS / LONDON DRUGS** (`dan_d_food`) — `EX2611-34` (P1 → P5)
-- **LOBLAWS INC.** (`loblaw`) — `EX2612-11` (P1 → P4)
+- **SAM'S CLUB** (`sam`) — `Docs IPO26102600008` (P1 → P10)
+- **DOLLARAMA L.P.** (`dollarama`) — `EX2611-33` (P1 → P8)
+- **DAN-D FOODS / LONDON DRUGS** (`dan_d_food`) — `EX2611-34` (P1 → P7)
+- **LOBLAWS INC.** (`loblaw`) — `EX2612-11` (P1 → P5)
 
 ---
 

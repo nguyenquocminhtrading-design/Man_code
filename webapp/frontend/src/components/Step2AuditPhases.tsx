@@ -52,19 +52,6 @@ interface Step2AuditPhasesProps {
   onFinishToReport: () => void;
 }
 
-const DEFAULT_PHASE_FUZZY: Record<number, number> = {
-  1: 80,
-  2: 80,
-  3: 80,
-  4: 50,
-  5: 50,
-  6: 80,
-  7: 80,
-  8: 80,
-  9: 80,
-  10: 50,
-};
-
 const STATUS_BADGE: Record<CheckStatus, string> = {
   PASS: 'bg-emerald-50 text-emerald-700 border-emerald-200',
   FAIL: 'bg-red-50 text-red-700 border-red-200',
@@ -1456,17 +1443,36 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
   const [activeSide, setActiveSide] = useState<'A' | 'B' | null>(null);
   const [selectedField, setSelectedField] = useState<FieldSelection | null>(null);
   const [selectionNonce, setSelectionNonce] = useState(0);
+  const defaultThresholds = useMemo(() => {
+    const raw = session.default_thresholds ?? {};
+    const mapped: Record<number, number> = {};
+    for (const [k, v] of Object.entries(raw)) {
+      mapped[Number(k)] = Number(v);
+    }
+    return mapped;
+  }, [session.default_thresholds]);
   const savedThresholds =
     (session.session.source_of_truth?.phase_fuzzy_thresholds as Record<string, number> | undefined) ?? {};
   const [phaseThresholds, setPhaseThresholds] = useState<Record<number, number>>(() => ({
-    ...DEFAULT_PHASE_FUZZY,
+    ...defaultThresholds,
     ...Object.fromEntries(
       Object.entries(savedThresholds).map(([k, v]) => [Number(k), Number(v)])
     ),
   }));
 
+  useEffect(() => {
+    const saved =
+      (session.session.source_of_truth?.phase_fuzzy_thresholds as Record<string, number> | undefined) ?? {};
+    setPhaseThresholds({
+      ...defaultThresholds,
+      ...Object.fromEntries(
+        Object.entries(saved).map(([k, v]) => [Number(k), Number(v)])
+      ),
+    });
+  }, [session.session.id, defaultThresholds]);
+
   const currentFuzzyThreshold =
-    phaseThresholds[selectedPhase] ?? DEFAULT_PHASE_FUZZY[selectedPhase] ?? 80;
+    phaseThresholds[selectedPhase] ?? defaultThresholds[selectedPhase] ?? 80;
 
   useEffect(() => {
     setActiveCheckId(null);
@@ -1520,7 +1526,7 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
         setRunningAllPhase(phaseNum);
         try {
           const threshold =
-            phaseThresholds[phaseNum] ?? DEFAULT_PHASE_FUZZY[phaseNum] ?? 80;
+            phaseThresholds[phaseNum] ?? defaultThresholds[phaseNum] ?? 80;
           const phaseResult = await api.runPhase(session.session.id, phaseNum, threshold);
           onSessionUpdated(phaseResult);
           const confirmedResult = await api.confirmPhase(session.session.id, phaseNum);
@@ -1821,7 +1827,7 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
               </button>
             </div>
 
-            {selectedPhase !== 6 && (
+            {phaseDef?.has_fuzzy !== false && (
               <label
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700"
                 title="Ngưỡng độ giống Fuzzy (%) áp dụng cho phase này"

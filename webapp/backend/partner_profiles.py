@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Any
 
 from parsers.models import DOC_TYPES
@@ -70,6 +72,7 @@ PARTNER_PROFILES: dict[str, dict[str, Any]] = {
                 "num": 6,
                 "name": "P6: Report ↔ Shelf Life/BBD",
                 "desc": "Đối chiếu MFG và số thùng giữa Report và Shelf Life/BBD",
+                "has_fuzzy": False,
             },
             {
                 "num": 7,
@@ -109,7 +112,7 @@ PARTNER_PROFILES: dict[str, dict[str, Any]] = {
         "id": "dollarama",
         "name": "DOLLARAMA L.P.",
         "short_name": "DOLLARAMA",
-        "subtitle": "Export Audit • P1 → P6",
+        "subtitle": "Export Audit • P1 → P8",
         "sample_folder": r"Dolarrama\EX2611-33, PO#4510559492 & 4510559493",
         "sample_title": "Audit Xuất Khẩu DOLLARAMA • EX2611-33",
         "doc_types": [
@@ -126,42 +129,69 @@ PARTNER_PROFILES: dict[str, dict[str, Any]] = {
         "phases": [
             {
                 "num": 1,
-                "name": "P1: Chuẩn bị & chứng từ",
-                "desc": "Gom chứng từ Dollarama, kiểm tra số chứng từ và người bán/mua",
+                "name": "P1: Contract ↔ Commercial Invoice",
+                "desc": "Đủ bộ chứng từ, SoT, Parser, Số chứng từ/Invoice, Người bán & Người mua, Shipper",
+                "has_fuzzy": True,
             },
             {
                 "num": 2,
-                "name": "P2: Contract ↔ INV & PKL",
-                "desc": "Đối chiếu Shipper, Buyer/Applicant, Tên hàng, Qty, N.W., Total và PO ↔ Invoice ↔ Packing List",
+                "name": "P2: Contract ↔ Excel Packing List / Inv",
+                "desc": "Buyer ↔ Applicant, Tên hàng, Qty & Total, Tổng N.W. & G.W.",
+                "has_fuzzy": True,
             },
             {
                 "num": 3,
-                "name": "P3: Cảng, lộ trình & tàu",
-                "desc": "Đối chiếu cảng xếp/dỡ (HCMC → Montreal) và tên tàu",
+                "name": "P3: SO/PO ↔ Excel Packing List / Inv",
+                "desc": "Đối chiếu PO# (2 chiều) giữa SO/PO và Excel Packing List/Inv",
+                "has_fuzzy": False,
             },
             {
                 "num": 4,
-                "name": "P4: BOL ↔ PKL / INV",
-                "desc": "Đối chiếu Container/Seal, số thùng, tổng N.W./G.W. giữa Contract/PKL/BOL",
+                "name": "P4: Commercial Invoice ↔ BOL",
+                "desc": "Đối chiếu cảng xếp/dỡ và tên tàu giữa Commercial Invoice và BOL",
+                "has_fuzzy": True,
             },
             {
                 "num": 5,
-                "name": "P5: COA ↔ Lot Code List",
-                "desc": "Đối chiếu số Invoice, Container, kết quả COA và Lot",
+                "name": "P5: Packing List ↔ BOL",
+                "desc": "Đối chiếu Container & Seal, Qty & G.W. giữa Packing List và BOL",
+                "has_fuzzy": False,
             },
             {
                 "num": 6,
-                "name": "P6: CO CPTPP ↔ INV / BOL",
-                "desc": "Đối chiếu Exporter, Importer, Invoice# và mô tả hàng trên CO",
+                "name": "P6: Excel Packing List ↔ Packing List",
+                "desc": "Đối chiếu Qty và tổng N.W./G.W. giữa Excel Packing List và Packing List",
+                "has_fuzzy": False,
+            },
+            {
+                "num": 7,
+                "name": "P7: COA ↔ Lot Code List",
+                "desc": "Đối chiếu Invoice & Container với Lot Code List và kết quả COA",
+                "has_fuzzy": False,
+            },
+            {
+                "num": 8,
+                "name": "P8: CO ↔ Commercial Invoice",
+                "desc": "Đối chiếu Exporter & Importer và Số Invoice giữa CO và Commercial Invoice",
+                "has_fuzzy": True,
             },
         ],
-        "default_thresholds": {1: 80.0, 2: 80.0, 3: 50.0, 4: 80.0, 5: 80.0, 6: 50.0},
+        "default_thresholds": {
+            1: 80.0,
+            2: 80.0,
+            3: 80.0,
+            4: 50.0,
+            5: 80.0,
+            6: 80.0,
+            7: 80.0,
+            8: 50.0,
+        },
     },
     "dan_d_food": {
         "id": "dan_d_food",
         "name": "LONDON DRUG",
         "short_name": "LONDON DRUG",
-        "subtitle": "Export Audit • P1 → P5",
+        "subtitle": "Export Audit • P1 → P7",
         "sample_folder": r"London drug\EX2611-34, PO#310845",
         "sample_title": "Audit Xuất Khẩu LONDON DRUG • EX2611-34",
         "doc_types": [
@@ -176,37 +206,62 @@ PARTNER_PROFILES: dict[str, dict[str, Any]] = {
         "phases": [
             {
                 "num": 1,
-                "name": "P1: Chuẩn bị & Purchase Orders",
-                "desc": "Gom chứng từ London Drug, kiểm tra PO# & Invoice#",
+                "name": "P1: Contract ↔ Commercial Invoice",
+                "desc": "Đủ bộ chứng từ, SoT, Parser, Số chứng từ/Invoice, Người bán & Người mua, Shipper, Consignee",
+                "has_fuzzy": True,
             },
             {
                 "num": 2,
-                "name": "P2: Contract ↔ P Inv / INV / PKL",
-                "desc": "Đối chiếu Shipper, Consignee, Qty, N.W. và Total Amount",
+                "name": "P2: Contract ↔ Excel P Inv",
+                "desc": "Đối chiếu Tên hàng, Qty và tổng N.W. & G.W. giữa Contract và Excel P Inv",
+                "has_fuzzy": True,
             },
             {
                 "num": 3,
-                "name": "P3: Cảng, lộ trình, tàu & PKL ↔ B/L",
-                "desc": "Đối chiếu cảng, lộ trình, tàu và Seal No, PO Number, Ocean Vessel, Quantity giữa PKL với B/L",
+                "name": "P3: PO ↔ Contract",
+                "desc": "Đối chiếu PO# (2 chiều) giữa Purchase Order và Contract",
+                "has_fuzzy": False,
             },
             {
                 "num": 4,
-                "name": "P4: Telex HBL ↔ PKL / INV",
-                "desc": "Đối chiếu Container/Seal, Qty, tổng N.W./G.W. giữa Contract/P Inv/PKL/Telex HBL",
+                "name": "P4: Commercial Invoice ↔ Telex HBL",
+                "desc": "Đối chiếu cảng xếp/dỡ và tên tàu/MoT giữa Commercial Invoice và Telex HBL",
+                "has_fuzzy": True,
             },
             {
                 "num": 5,
-                "name": "P5: CO CPTPP ↔ INV / PO",
-                "desc": "Đối chiếu PO#, Invoice#, Exporter và Importer trên CO",
+                "name": "P5: Packing List ↔ Telex HBL",
+                "desc": "Đối chiếu Container & Seal, Qty & G.W. và nhóm Seal/PO/Vessel/Qty giữa Packing List và Telex HBL",
+                "has_fuzzy": False,
+            },
+            {
+                "num": 6,
+                "name": "P6: Excel P Inv ↔ Packing List",
+                "desc": "Đối chiếu Qty và tổng N.W./G.W. giữa Excel P Inv và Packing List",
+                "has_fuzzy": False,
+            },
+            {
+                "num": 7,
+                "name": "P7: CO ↔ Commercial Invoice",
+                "desc": "Đối chiếu Exporter & Importer và Số Invoice giữa CO và Commercial Invoice",
+                "has_fuzzy": True,
             },
         ],
-        "default_thresholds": {1: 80.0, 2: 80.0, 3: 50.0, 4: 80.0, 5: 50.0},
+        "default_thresholds": {
+            1: 80.0,
+            2: 80.0,
+            3: 80.0,
+            4: 50.0,
+            5: 80.0,
+            6: 80.0,
+            7: 50.0,
+        },
     },
     "loblaw": {
         "id": "loblaw",
         "name": "LOBLAWS INC.",
         "short_name": "LOBLAW",
-        "subtitle": "Export Audit • P1 → P4",
+        "subtitle": "Export Audit • P1 → P5",
         "sample_folder": r"Loblaw\EX2612-11, PO#488665675635261002, SODO2610.111, loaded Dec 07",
         "sample_title": "Audit Xuất Khẩu LOBLAW • EX2612-11",
         "doc_types": [
@@ -219,26 +274,36 @@ PARTNER_PROFILES: dict[str, dict[str, Any]] = {
         "phases": [
             {
                 "num": 1,
-                "name": "P1: Chuẩn bị & PO/Contract",
-                "desc": "Kiểm tra số PO/số chứng từ hai chiều và người bán/mua",
+                "name": "P1: Contract ↔ Commercial Invoice",
+                "desc": "Đủ bộ chứng từ, SoT, Parser, DOC NO, Người bán & Người mua, Shipper, Consignee, Tên hàng",
+                "has_fuzzy": True,
             },
             {
                 "num": 2,
-                "name": "P2: Contract ↔ P Inv / INV / PKL",
-                "desc": "Đối chiếu Shipper, Consignee, Tên hàng, Qty, N.W. và Total",
+                "name": "P2: Contract ↔ Excel P Inv",
+                "desc": "Đối chiếu PO# (2 chiều), Qty & Total, tổng N.W. & G.W. giữa Contract và Excel P Inv",
+                "has_fuzzy": False,
             },
             {
                 "num": 3,
-                "name": "P3: Cảng, lộ trình & FCR",
-                "desc": "Đối chiếu cảng, Means of Transport, Gross Weight, ETD ↔ Onboard, PO# 2 chiều với FCR",
+                "name": "P3: Excel P Inv ↔ FCR",
+                "desc": "Đối chiếu cảng xếp/dỡ, PO# 2 chiều, Means of Transport, Gross Weight, ETD ↔ Onboard",
+                "has_fuzzy": True,
             },
             {
                 "num": 4,
-                "name": "P4: FCR ↔ PKL / INV",
-                "desc": "Đối chiếu Container/Seal, PO# 2 chiều, Qty, tổng N.W./G.W., Means of Transport, ETD ↔ Onboard giữa PKL với FCR",
+                "name": "P4: Packing List ↔ FCR",
+                "desc": "Đối chiếu Container & Seal, PO# 2 chiều, Qty, G.W., Means of Transport, ETD ↔ Onboard",
+                "has_fuzzy": False,
+            },
+            {
+                "num": 5,
+                "name": "P5: Contract ↔ Packing List",
+                "desc": "Đối chiếu Qty và tổng N.W. & G.W. giữa Contract và Packing List",
+                "has_fuzzy": False,
             },
         ],
-        "default_thresholds": {1: 80.0, 2: 80.0, 3: 50.0, 4: 80.0},
+        "default_thresholds": {1: 80.0, 2: 80.0, 3: 50.0, 4: 80.0, 5: 80.0},
     },
 }
 
@@ -258,3 +323,12 @@ def get_partner_active_phase_nums(partner_id: str | None) -> list[int]:
 
 def get_partner_doc_types(partner_id: str | None) -> list[dict[str, str]]:
     return list(get_partner_profile(partner_id)["doc_types"])
+
+
+def get_partner_profile_version(partner_id: str | None) -> str:
+    phases = [
+        {"num": p["num"], "name": p["name"], "desc": p["desc"]}
+        for p in get_partner_phase_definitions(partner_id)
+    ]
+    payload = json.dumps(phases, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]

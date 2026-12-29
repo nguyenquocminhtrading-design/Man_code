@@ -14,7 +14,11 @@ from parsers.common_fields import (
     normalize_seal,
 )
 from parsers.models import DOC_TYPES
-from partner_profiles import get_partner_active_phase_nums, get_partner_profile
+from partner_profiles import (
+    get_partner_active_phase_nums,
+    get_partner_doc_types,
+    get_partner_profile,
+)
 
 PHASE_DEFINITIONS: list[dict[str, Any]] = [
     {
@@ -355,6 +359,114 @@ def _resolve_pair(
         docs_by_type, role_b, exclude_filenames=set(files_a)
     )
     return data_a, files_a, data_b, files_b
+
+
+def _merge_doc_records(documents: list[dict[str, Any]]) -> tuple[dict[str, Any], list[str]]:
+    """Merge extracted fields and filenames across a filtered list of document records."""
+    if not documents:
+        return {}, []
+    merged: dict[str, Any] = {}
+    filenames: list[str] = []
+    for doc in documents:
+        fname = str(doc.get("filename") or "")
+        if fname and fname not in filenames:
+            filenames.append(fname)
+        for key, value in (doc.get("extracted") or {}).items():
+            if key == "parse_warnings" or value in (None, "", [], {}):
+                continue
+            if key in (
+                "lot_numbers",
+                "po_numbers",
+                "container_seal_pairs",
+                "container_rows",
+                "lot_rows",
+            ):
+                existing_items = merged.get(key, [])
+                combined = list(existing_items)
+                for item in value:
+                    if item not in combined:
+                        combined.append(item)
+                merged[key] = combined
+            elif merged.get(key) in (None, "", [], {}):
+                merged[key] = value
+    return merged, filenames
+
+
+def _resolve_fixed_doc(
+    docs_by_type: dict[str, dict[str, Any]],
+    doc_type: str,
+    exclude_filenames: set[str] | None = None,
+) -> tuple[dict[str, Any], list[str]]:
+    """Resolve data strictly for an exact doc_type with no cross-type fallback."""
+    entry = docs_by_type.get(doc_type)
+    if not entry:
+        return {}, []
+    excluded = {name for name in (exclude_filenames or set()) if name}
+    documents = entry.get("documents") or []
+    if documents:
+        kept = [
+            doc
+            for doc in documents
+            if str(doc.get("filename") or "") not in excluded
+        ]
+        return _merge_doc_records(kept)
+    filenames = [
+        str(name)
+        for name in (
+            entry.get("filenames")
+            or ([entry.get("filename")] if entry.get("filename") else [])
+        )
+        if name and str(name) not in excluded
+    ]
+    if not filenames:
+        return {}, []
+    return dict(entry.get("extracted") or {}), filenames
+
+
+def _resolve_fixed_pair(
+    docs_by_type: dict[str, dict[str, Any]],
+    doc_type_a: str,
+    doc_type_b: str,
+) -> tuple[dict[str, Any], list[str], dict[str, Any], list[str]]:
+    """Resolve a strict A ↔ B pair by exact doc_type without ROLE_CANDIDATES fallback."""
+    data_a, files_a = _resolve_fixed_doc(docs_by_type, doc_type_a)
+    data_b, files_b = _resolve_fixed_doc(
+        docs_by_type, doc_type_b, exclude_filenames=set(files_a)
+    )
+    return data_a, files_a, data_b, files_b
+
+
+def _resolve_matching_doc(
+    docs_by_type: dict[str, dict[str, Any]],
+    doc_type: str,
+    counterpart_data: dict[str, Any],
+    exclude_filenames: set[str] | None = None,
+) -> tuple[dict[str, Any], list[str]]:
+    """Select canonical/matching file(s) when multiple files share doc_type (e.g. PO/SO PDFs)."""
+    entry = docs_by_type.get(doc_type)
+    if not entry:
+        return {}, []
+    excluded = {name for name in (exclude_filenames or set()) if name}
+    documents = [
+        doc
+        for doc in (entry.get("documents") or [])
+        if str(doc.get("filename") or "") not in excluded
+    ]
+    if len(documents) <= 1 or not counterpart_data:
+        return _resolve_fixed_doc(docs_by_type, doc_type, exclude_filenames=excluded)
+
+    counterpart_pos = set(_po_number_set(counterpart_data))
+    if not counterpart_pos:
+        return _merge_doc_records(documents)
+
+    matched = [
+        doc
+        for doc in documents
+        if set(_po_number_set(doc.get("extracted") or {})) & counterpart_pos
+    ]
+    if matched:
+        return _merge_doc_records(matched)
+    return _merge_doc_records(documents)
 
 
 def _source_label(files: list[str], role: str) -> str:
@@ -851,6 +963,7 @@ def run_phase(
             display_phase,
             docs_by_type,
             phase_fuzzy_threshold,
+            source_of_truth,
         )
     checks: list[dict[str, Any]] = []
     check_sources: dict[str, tuple[list[str], list[str], str, str]] = {}
@@ -1696,329 +1809,272 @@ def _check_group(
     )
 
 
+def _build_partner_p1_prep_checks(
+    partner_id: str,
+    docs_by_type: dict[str, dict[str, Any]],
+    source_of_truth: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Build P1 preparation checks (1.1 Đủ bộ chứng từ, 1.2 SoT, 1.3 Parser status)."""
+    required_keys = [
+        d["key"]
+        for d in get_partner_doc_types(partner_id)
+        if d.get("required") == "true"
+    ]
+    missing = [k for k in required_keys if k not in docs_by_type]
+    present = [k for k in required_keys if k not in missing]
+    total_req = len(required_keys) or 1
+    c1 = _make_check(
+        "1.1",
+        "PASS" if not missing else "THIẾU",
+        f"{len(present)}/{len(required_keys)} loại",
+        f"Thiếu: {', '.join(missing)}" if missing else "Đủ bộ chứng từ chính",
+        f"{round(len(present) / total_req * 100)}%",
+        "Danh sách file đã nạp",
+        "Đủ bộ chứng từ."
+        if not missing
+        else f"Bổ sung file còn thiếu: {', '.join(missing)}",
+        source_truth="Bộ chứng từ đầu vào",
+        risk="Cao" if missing else "Thấp",
+    )
+    sot_desc = (
+        f"PO={source_of_truth.get('po', 'po_customer')}, "
+        f"Contract={source_of_truth.get('contract', 'contract_word')}"
+    )
+    c2 = _make_check(
+        "1.2",
+        "PASS",
+        sot_desc,
+        sot_desc,
+        "100%",
+        "Cấu hình Source of Truth",
+        "Đã xác định nguồn gốc mặc định: PO khách & Contract.",
+        source_truth="Cấu hình phiên Audit",
+        risk="Thấp",
+    )
+    fallback_docs = [
+        f"{source.get('filename')} ({source.get('parse_status')})"
+        for doc in docs_by_type.values()
+        for source in doc.get("documents", [doc])
+        if source.get("parse_status") != "OK"
+    ]
+    file_count = sum(
+        len(doc.get("filenames", [doc.get("filename", "")]))
+        for doc in docs_by_type.values()
+    )
+    c3 = _make_check(
+        "1.3",
+        "THIẾU" if fallback_docs else "PASS",
+        f"{file_count} file",
+        f"Cần kiểm tra: {', '.join(fallback_docs)}"
+        if fallback_docs
+        else "Tất cả parse OK",
+        f"{round((file_count - len(fallback_docs)) / file_count * 100)}%"
+        if file_count
+        else "0%",
+        "Trạng thái parser từng file",
+        "Mở chi tiết file và xác thực thủ công/OCR các trường chưa trích xuất được."
+        if fallback_docs
+        else "Tất cả file đọc thành công.",
+        source_truth="PO khách / Contract",
+        risk="Trung bình" if fallback_docs else "Thấp",
+    )
+    return [c1, c2, c3]
+
+
 def _run_partner_phase(
     partner_id: str,
     phase_num: int,
     docs_by_type: dict[str, dict[str, Any]],
     threshold: float,
+    source_of_truth: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
     checks: list[dict[str, Any]] = []
     source_map: dict[str, tuple[list[str], list[str], str, str]] = {}
-
-    po, po_files, _ = _resolve_role(docs_by_type, "po")
-    coa, coa_files, _ = _resolve_role(docs_by_type, "coa")
-    bol, bol_files, _ = _resolve_role(docs_by_type, "bol")
-    lot_list, lot_files, _ = _resolve_role(docs_by_type, "lot")
+    sot = source_of_truth or {}
 
     if phase_num == 1:
-        contract, contract_files, invoice, invoice_files = _resolve_pair(
-            docs_by_type, "contract", "invoice"
+        contract, contract_files, invoice, invoice_files = _resolve_fixed_pair(
+            docs_by_type, "contract_word", "commercial_invoice"
         )
-        excel_pack, excel_pack_files, _ = _resolve_role(
-            docs_by_type, "excel_packing"
+        checks.extend(_build_partner_p1_prep_checks(partner_id, docs_by_type, sot))
+        doc_no_evidence = (
+            "Contract ↔ Commercial Invoice (DOC NO)"
+            if partner_id == "loblaw"
+            else "Contract ↔ Commercial Invoice (Số chứng từ / Invoice)"
         )
-        if partner_id == "loblaw":
-            checks.append(
-                _check_group(
-                    "1.1",
-                    [
-                        {
-                            "label": "DOC NO",
-                            "a": contract.get("invoice_no")
-                            or contract.get("contract_no"),
-                            "b": invoice.get("invoice_no")
-                            or excel_pack.get("contract_no"),
-                            "mode": "exact",
-                        },
-                        {
-                            "label": "PO# (2 chiều)",
-                            "a": _po_number_set(contract),
-                            "b": _po_number_set(excel_pack, invoice),
-                            "mode": "set",
-                        },
-                    ],
-                    "Contract ↔ Invoice/P Inv (Số chứng từ & PO# 2 chiều)",
-                    "Contract / Invoice / P Inv",
-                )
+        checks.append(
+            _check_exact(
+                "1.4",
+                contract.get("invoice_no") or contract.get("contract_no"),
+                invoice.get("invoice_no") or invoice.get("contract_no"),
+                doc_no_evidence,
+                "Contract",
             )
-        else:
-            checks.append(
-                _check_exact(
-                    "1.1",
-                    contract.get("invoice_no") or contract.get("contract_no"),
-                    invoice.get("invoice_no") or excel_pack.get("contract_no"),
-                    "Contract ↔ Invoice / P Inv (Số chứng từ / Invoice)",
-                    "Contract",
-                )
-            )
-
-            if partner_id != "dollarama":
-                po_a = contract.get("po_no") or excel_pack.get("po_no")
-                po_b = po.get("po_no") or invoice.get("po_no") or bol.get("po_no")
-                if po_a or po_b:
-                    checks.append(
-                        _check_fuzzy(
-                            "1.2",
-                            po_a,
-                            po_b,
-                            "Contract / Excel ↔ PO / Invoice (Số PO / SO)",
-                            threshold,
-                            "Contract / PO",
-                        )
-                    )
-                    source_map["1.2"] = (
-                        contract_files
-                        if partner_id != "loblaw"
-                        else contract_files,
-                        po_files if po_files else invoice_files,
-                        "contract",
-                        "po" if po_files else "invoice",
-                    )
-
+        )
         checks.append(
             _check_fuzzy(
-                "1.3",
+                "1.5",
                 _compose_join(
                     [contract.get("seller_name"), contract.get("buyer_name")]
                 ),
                 _compose_join(
                     [invoice.get("seller_name"), invoice.get("buyer_name")]
                 ),
-                "Contract ↔ Invoice (Người bán & Người mua)",
+                "Contract ↔ Commercial Invoice (Người bán & Người mua)",
                 threshold,
                 "Contract",
             )
-        )
-        source_map["1.1"] = (
-            contract_files,
-            invoice_files,
-            "contract",
-            "invoice",
-        )
-        source_map["1.3"] = (
-            contract_files,
-            invoice_files,
-            "contract",
-            "invoice",
-        )
-
-    elif phase_num == 2:
-        contract, contract_files, _ = _resolve_role(docs_by_type, "contract")
-        invoice, invoice_files, _ = _resolve_role(
-            docs_by_type, "invoice", exclude_filenames=set(contract_files)
-        )
-        packing, packing_files, _ = _resolve_role(
-            docs_by_type, "packing", exclude_filenames=set(contract_files)
-        )
-        excel_pack, excel_pack_files, _ = _resolve_role(
-            docs_by_type, "excel_packing", exclude_filenames=set(contract_files)
         )
         checks.append(
             _check_fuzzy(
-                "2.1",
+                "1.6",
                 contract.get("shipper") or contract.get("seller_name"),
                 invoice.get("shipper") or invoice.get("seller_name"),
-                "Contract ↔ Invoice / P Inv (Shipper)",
+                "Contract ↔ Commercial Invoice (Shipper)",
                 threshold,
                 "Contract",
             )
         )
-        if partner_id == "dollarama":
+        if partner_id in ("dan_d_food", "loblaw"):
             checks.append(
                 _check_fuzzy(
-                    "2.2",
-                    contract.get("buyer_name") or contract.get("consignee"),
-                    packing.get("applicant")
-                    or packing.get("consignee")
-                    or packing.get("buyer_name")
-                    or excel_pack.get("applicant"),
-                    "Contract Buyer ↔ Applicant (PKG List)",
-                    threshold,
-                    "Contract / PKG List",
-                )
-            )
-        else:
-            checks.append(
-                _check_fuzzy(
-                    "2.2",
+                    "1.7",
                     contract.get("consignee") or contract.get("buyer_name"),
                     invoice.get("consignee") or invoice.get("buyer_name"),
-                    "Contract ↔ Invoice / P Inv (Consignee / Applicant)",
+                    "Contract ↔ Commercial Invoice (Consignee)",
                     threshold,
                     "Contract",
                 )
             )
-        checks.append(
-            _check_fuzzy(
-                "2.3",
-                contract.get("commodity_name"),
-                invoice.get("commodity_name") or packing.get("commodity_name"),
-                "Contract ↔ Invoice / PKL (Tên hàng)",
-                threshold,
-                "Contract",
+        if partner_id == "loblaw":
+            checks.append(
+                _check_fuzzy(
+                    "1.8",
+                    contract.get("commodity_name"),
+                    invoice.get("commodity_name"),
+                    "Contract ↔ Commercial Invoice (Tên hàng)",
+                    threshold,
+                    "Contract",
+                )
             )
-        )
-        c_qty = _fmt_num(contract.get("quantity_cases") or excel_pack.get("quantity_cases"))
-        e_qty = _fmt_num(
-            packing.get("quantity_cases") or invoice.get("quantity_cases")
-        )
-        c_amt = _fmt_num(contract.get("total_amount") or excel_pack.get("total_amount"))
-        e_amt = _fmt_num(
-            invoice.get("total_amount") or excel_pack.get("total_amount")
-        )
-        checks.append(
-            _check_exact(
-                "2.4",
-                _compose_labeled([("Qty", c_qty), ("Total", c_amt)]),
-                _compose_labeled([("Qty", e_qty), ("Total", e_amt)]),
-                "Contract ↔ Invoice / Packing List (Số lượng & Tổng tiền)",
-                "Contract / Excel",
-            )
-        )
-        source_map = {
-            "2.1": (
+        for chk in checks:
+            source_map[chk["id"]] = (
                 contract_files,
                 invoice_files,
-                "contract",
-                "invoice",
-            ),
-            "2.2": (
-                contract_files,
-                (packing_files if packing_files else excel_pack_files),
-                "contract",
-                "packing" if packing_files else "excel_packing",
+                "contract_word",
+                "commercial_invoice",
             )
-            if partner_id == "dollarama"
-            else (
-                contract_files,
-                invoice_files,
-                "contract",
-                "invoice",
-            ),
-            "2.3": (
-                contract_files,
-                invoice_files if invoice_files else packing_files,
-                "contract",
-                "invoice" if invoice_files else "packing",
-            ),
-            "2.4": (
-                contract_files,
-                invoice_files if invoice_files else packing_files,
-                "contract",
-                "invoice" if invoice_files else "packing",
-            ),
-        }
-        if partner_id == "dollarama":
-            excel_a, excel_a_files, packing_b, packing_b_files = _resolve_pair(
-                docs_by_type, "excel_packing", "packing"
+
+    elif partner_id == "dollarama":
+        if phase_num == 2:
+            contract, contract_files, excel_pack, excel_files = _resolve_fixed_pair(
+                docs_by_type, "contract_word", "excel_inv_pl"
+            )
+            checks.append(
+                _check_fuzzy(
+                    "2.1",
+                    contract.get("buyer_name") or contract.get("consignee"),
+                    excel_pack.get("applicant")
+                    or excel_pack.get("consignee")
+                    or excel_pack.get("buyer_name"),
+                    "Contract Buyer ↔ Excel Packing List/Inv (Applicant)",
+                    threshold,
+                    "Contract / Excel Packing List",
+                )
+            )
+            checks.append(
+                _check_fuzzy(
+                    "2.2",
+                    contract.get("commodity_name"),
+                    excel_pack.get("commodity_name"),
+                    "Contract ↔ Excel Packing List/Inv (Tên hàng)",
+                    threshold,
+                    "Contract",
+                )
+            )
+            checks.append(
+                _check_exact(
+                    "2.3",
+                    _compose_labeled(
+                        [
+                            ("Qty", _fmt_num(contract.get("quantity_cases"))),
+                            ("Total", _fmt_num(contract.get("total_amount"))),
+                        ]
+                    ),
+                    _compose_labeled(
+                        [
+                            ("Qty", _fmt_num(excel_pack.get("quantity_cases"))),
+                            ("Total", _fmt_num(excel_pack.get("total_amount"))),
+                        ]
+                    ),
+                    "Contract ↔ Excel Packing List/Inv (Số lượng & Tổng tiền)",
+                    "Contract / Excel",
+                )
+            )
+            checks.append(
+                _check_weight_totals(
+                    "2.4",
+                    [
+                        (
+                            "N.W.",
+                            [
+                                ("Contract", contract.get("net_weight_kg")),
+                                ("Excel/PKL", excel_pack.get("net_weight_kg")),
+                            ],
+                        ),
+                        (
+                            "G.W.",
+                            [
+                                ("Contract", contract.get("gross_weight_kg")),
+                                ("Excel/PKL", excel_pack.get("gross_weight_kg")),
+                            ],
+                        ),
+                    ],
+                    "Contract ↔ Excel Packing List/Inv (Tổng N.W. & G.W.)",
+                    "Contract / Excel",
+                    "Cao",
+                )
+            )
+            for chk in checks:
+                source_map[chk["id"]] = (
+                    contract_files,
+                    excel_files,
+                    "contract_word",
+                    "excel_inv_pl",
+                )
+
+        elif phase_num == 3:
+            excel_pack, excel_files = _resolve_fixed_doc(docs_by_type, "excel_inv_pl")
+            po, po_files = _resolve_matching_doc(
+                docs_by_type,
+                "po_customer",
+                excel_pack,
+                exclude_filenames=set(excel_files),
             )
             checks.append(
                 _check_group(
-                    "2.5",
+                    "3.1",
                     [
                         {
                             "label": "PO# (2 chiều)",
                             "a": _po_number_set(po),
-                            "b": _po_number_set(invoice, excel_pack, packing),
+                            "b": _po_number_set(excel_pack),
                             "mode": "set",
-                        },
-                        {
-                            "label": "QTY",
-                            "a": excel_a.get("quantity_cases"),
-                            "b": packing_b.get("quantity_cases"),
-                            "mode": "number",
-                            "threshold": 100.0,
-                        },
+                        }
                     ],
-                    "PO ↔ Invoice ↔ Packing List (PO# 2 chiều & Quantity)",
-                    "PO / Invoice / Packing List",
+                    "SO/PO ↔ Excel Packing List/Inv (PO# 2 chiều)",
+                    "SO / PO / Excel",
                 )
             )
-            source_map["2.5"] = (
-                po_files,
-                packing_b_files if packing_b_files else invoice_files,
-                "po",
-                "packing" if packing_b_files else "invoice",
-            )
+            source_map["3.1"] = (po_files, excel_files, "po_customer", "excel_inv_pl")
 
-    elif phase_num == 3:
-        contract, contract_files, _ = _resolve_role(docs_by_type, "contract")
-        excel_pack, excel_pack_files, _ = _resolve_role(
-            docs_by_type, "excel_packing"
-        )
-        invoice, invoice_files, bol, bol_files = _resolve_pair(
-            docs_by_type, "invoice", "bol"
-        )
-        if partner_id == "loblaw":
-            checks.append(
-                _check_group(
-                    "3.1",
-                    [
-                        {
-                            "label": "Cảng xếp",
-                            "a": invoice.get("port_of_loading")
-                            or excel_pack.get("port_of_loading"),
-                            "b": bol.get("port_of_loading"),
-                            "mode": "fuzzy",
-                            "threshold": threshold,
-                        },
-                        {
-                            "label": "Cảng dỡ",
-                            "a": invoice.get("port_of_discharge")
-                            or excel_pack.get("port_of_discharge"),
-                            "b": bol.get("port_of_discharge"),
-                            "mode": "fuzzy",
-                            "threshold": threshold,
-                        },
-                        {
-                            "label": "PO# (2 chiều)",
-                            "a": _po_number_set(contract, excel_pack, invoice),
-                            "b": _po_number_set(bol),
-                            "mode": "set",
-                        },
-                        {
-                            "label": "Means of Transport",
-                            "a": excel_pack.get("means_of_transport")
-                            or contract.get("means_of_transport")
-                            or invoice.get("means_of_transport")
-                            or invoice.get("vessel_name"),
-                            "b": bol.get("means_of_transport")
-                            or bol.get("vessel_name"),
-                            "mode": "exact",
-                        },
-                        {
-                            "label": "Gross Weight",
-                            "a": contract.get("gross_weight_kg")
-                            or excel_pack.get("gross_weight_kg"),
-                            "b": bol.get("gross_weight_kg"),
-                            "mode": "number",
-                            "threshold": 100.0,
-                        },
-                        {
-                            "label": "ETD ↔ Onboard",
-                            "a": excel_pack.get("etd")
-                            or invoice.get("etd")
-                            or contract.get("etd"),
-                            "b": bol.get("on_board_date") or bol.get("departure_date"),
-                            "mode": "date",
-                        },
-                    ],
-                    "FCR ↔ Contract/Invoice/P Inv (Cảng, PO# 2 chiều, Means of Transport, Gross Weight, ETD ↔ Onboard)",
-                    "FCR / Invoice / P Inv",
-                )
+        elif phase_num == 4:
+            invoice, invoice_files, bol, bol_files = _resolve_fixed_pair(
+                docs_by_type, "commercial_invoice", "bol"
             )
-            source_map = {
-                "3.1": (
-                    excel_pack_files if excel_pack_files else invoice_files,
-                    bol_files,
-                    "excel_packing" if excel_pack_files else "invoice",
-                    "bol",
-                ),
-            }
-        else:
             checks.append(
                 _check_fuzzy(
-                    "3.1",
+                    "4.1",
                     _compose_pair(
                         invoice.get("port_of_loading"),
                         invoice.get("port_of_discharge"),
@@ -2029,106 +2085,618 @@ def _run_partner_phase(
                         bol.get("port_of_discharge"),
                         "->",
                     ),
-                    "Invoice / Excel ↔ BOL / HBL / FCR (Cảng xếp & Cảng dỡ)",
+                    "Commercial Invoice ↔ BOL (Cảng xếp & Cảng dỡ)",
                     threshold,
-                    "Invoice / Excel",
+                    "Commercial Invoice",
                 )
             )
             checks.append(
                 _check_fuzzy(
-                    "3.2",
-                    invoice.get("vessel_name") or contract.get("vessel_name"),
+                    "4.2",
+                    invoice.get("vessel_name"),
                     bol.get("vessel_name"),
-                    "Invoice / Contract ↔ BOL / HBL / FCR (Tên tàu)",
+                    "Commercial Invoice ↔ BOL (Tên tàu)",
                     threshold,
-                    "Invoice / Contract",
+                    "Commercial Invoice",
                 )
             )
-            source_map = {
-                "3.1": (
-                    invoice_files if invoice_files else excel_pack_files,
+            for chk in checks:
+                source_map[chk["id"]] = (
+                    invoice_files,
                     bol_files,
-                    "invoice" if invoice_files else "excel_packing",
-                    "bol",
-                ),
-                "3.2": (
-                    invoice_files if invoice_files else contract_files,
-                    bol_files,
-                    "invoice" if invoice_files else "contract",
-                    "bol",
-                ),
-            }
-            if partner_id == "dan_d_food":
-                packing, packing_files, bol, bol_files = _resolve_pair(
-                    docs_by_type, "packing", "bol"
-                )
-                checks.append(
-                    _check_group(
-                        "3.3",
-                        [
-                            {
-                                "label": "Seal No",
-                                "a": packing.get("seal_no"),
-                                "b": bol.get("seal_no"),
-                                "mode": "token_set",
-                            },
-                            {
-                                "label": "PO Number",
-                                "a": _po_number_set(packing),
-                                "b": _po_number_set(bol),
-                                "mode": "set",
-                            },
-                            {
-                                "label": "Ocean Vessel",
-                                "a": packing.get("vessel_name")
-                                or packing.get("means_of_transport"),
-                                "b": bol.get("vessel_name")
-                                or bol.get("means_of_transport"),
-                                "mode": "exact",
-                            },
-                            {
-                                "label": "Quantity",
-                                "a": packing.get("quantity_cases"),
-                                "b": bol.get("quantity_cases"),
-                                "mode": "number",
-                                "threshold": 100.0,
-                            },
-                        ],
-                        "PKL ↔ B/L (Seal No, PO Number, Ocean Vessel, Quantity page 2 Telex)",
-                        "Packing List / Telex HBL",
-                    )
-                )
-                source_map["3.3"] = (
-                    packing_files,
-                    bol_files,
-                    "packing",
+                    "commercial_invoice",
                     "bol",
                 )
 
-    elif phase_num == 4:
-        packing, packing_files, bol, bol_files = _resolve_pair(
-            docs_by_type, "packing", "bol"
-        )
-        excel_pack, excel_pack_files, _ = _resolve_role(
-            docs_by_type, "excel_packing"
-        )
-        checks.append(
-            _check_container_seal(
-                "4.1",
-                packing,
-                bol,
-                "Packing List / Excel ↔ BOL / HBL / FCR (Container & Seal)",
-                "BOL / HBL / FCR",
+        elif phase_num == 5:
+            packing, packing_files, bol, bol_files = _resolve_fixed_pair(
+                docs_by_type, "packing_list", "bol"
             )
-        )
-        if partner_id == "loblaw":
+            checks.append(
+                _check_container_seal(
+                    "5.1",
+                    packing,
+                    bol,
+                    "Packing List ↔ BOL (Container & Seal)",
+                    "BOL",
+                )
+            )
+            checks.append(
+                _check_exact(
+                    "5.2",
+                    _compose_labeled(
+                        [
+                            ("Qty", packing.get("quantity_cases")),
+                            ("G.W.", packing.get("gross_weight_kg")),
+                        ]
+                    ),
+                    _compose_labeled(
+                        [
+                            ("Qty", bol.get("quantity_cases")),
+                            ("G.W.", bol.get("gross_weight_kg")),
+                        ]
+                    ),
+                    "Packing List ↔ BOL (Số thùng & G.W.)",
+                    "Packing List",
+                    "Cao",
+                )
+            )
+            for chk in checks:
+                source_map[chk["id"]] = (
+                    packing_files,
+                    bol_files,
+                    "packing_list",
+                    "bol",
+                )
+
+        elif phase_num == 6:
+            excel_pack, excel_files, packing, packing_files = _resolve_fixed_pair(
+                docs_by_type, "excel_inv_pl", "packing_list"
+            )
+            checks.append(
+                _check_weight_totals(
+                    "6.1",
+                    [
+                        (
+                            "Qty",
+                            [
+                                ("Excel/PKL", excel_pack.get("quantity_cases")),
+                                ("Packing List", packing.get("quantity_cases")),
+                            ],
+                        ),
+                        (
+                            "N.W.",
+                            [
+                                ("Excel/PKL", excel_pack.get("net_weight_kg")),
+                                ("Packing List", packing.get("net_weight_kg")),
+                            ],
+                        ),
+                        (
+                            "G.W.",
+                            [
+                                ("Excel/PKL", excel_pack.get("gross_weight_kg")),
+                                ("Packing List", packing.get("gross_weight_kg")),
+                            ],
+                        ),
+                    ],
+                    "Excel Packing List ↔ Packing List (Qty & N.W./G.W.)",
+                    "Excel Packing List / Packing List",
+                    "Cao",
+                )
+            )
+            source_map["6.1"] = (
+                excel_files,
+                packing_files,
+                "excel_inv_pl",
+                "packing_list",
+            )
+
+        elif phase_num == 7:
+            coa, coa_files, lot_list, lot_files = _resolve_fixed_pair(
+                docs_by_type, "coa", "co_lot_list"
+            )
+            checks.append(
+                _check_exact(
+                    "7.1",
+                    _compose_labeled(
+                        [
+                            ("INV", coa.get("invoice_no")),
+                            ("CNTR", coa.get("container_no")),
+                        ]
+                    ),
+                    _compose_labeled(
+                        [
+                            ("INV", lot_list.get("invoice_no")),
+                            ("CNTR", lot_list.get("container_no")),
+                        ]
+                    ),
+                    "COA ↔ Lot Code List (Invoice & Container)",
+                    "Lot Code List / COA",
+                )
+            )
+            checks.append(
+                _check_exact(
+                    "7.2",
+                    coa.get("coa_result") or "",
+                    "Pass",
+                    "COA (Kết quả phân tích cảm quan / an toàn)",
+                    "COA",
+                )
+            )
+            for chk in checks:
+                source_map[chk["id"]] = (
+                    coa_files,
+                    lot_files,
+                    "coa",
+                    "co_lot_list",
+                )
+
+        elif phase_num == 8:
+            co, co_files, invoice, invoice_files = _resolve_fixed_pair(
+                docs_by_type, "co", "commercial_invoice"
+            )
+            checks.append(
+                _check_fuzzy(
+                    "8.1",
+                    _compose_join(
+                        [co.get("seller_name"), co.get("buyer_name")]
+                    ),
+                    _compose_join(
+                        [invoice.get("seller_name"), invoice.get("buyer_name")]
+                    ),
+                    "CO CPTPP ↔ Commercial Invoice (Exporter & Importer)",
+                    threshold,
+                    "Commercial Invoice",
+                )
+            )
+            checks.append(
+                _check_exact(
+                    "8.2",
+                    co.get("invoice_no"),
+                    invoice.get("invoice_no"),
+                    "CO CPTPP ↔ Commercial Invoice (Số Invoice)",
+                    "Commercial Invoice",
+                )
+            )
+            for chk in checks:
+                source_map[chk["id"]] = (
+                    co_files,
+                    invoice_files,
+                    "co",
+                    "commercial_invoice",
+                )
+
+    elif partner_id == "dan_d_food":
+        if phase_num == 2:
+            contract, contract_files, excel_pack, excel_files = _resolve_fixed_pair(
+                docs_by_type, "contract_word", "excel_inv_pl"
+            )
+            checks.append(
+                _check_fuzzy(
+                    "2.1",
+                    contract.get("commodity_name"),
+                    excel_pack.get("commodity_name"),
+                    "Contract ↔ Excel P Inv (Tên hàng)",
+                    threshold,
+                    "Contract",
+                )
+            )
+            checks.append(
+                _check_exact(
+                    "2.2",
+                    _compose_labeled([("Qty", _fmt_num(contract.get("quantity_cases")))]),
+                    _compose_labeled(
+                        [("Qty", _fmt_num(excel_pack.get("quantity_cases")))]
+                    ),
+                    "Contract ↔ Excel P Inv (Số lượng)",
+                    "Contract / Excel P Inv",
+                )
+            )
+            checks.append(
+                _check_weight_totals(
+                    "2.3",
+                    [
+                        (
+                            "N.W.",
+                            [
+                                ("Contract", contract.get("net_weight_kg")),
+                                ("P Inv", excel_pack.get("net_weight_kg")),
+                            ],
+                        ),
+                        (
+                            "G.W.",
+                            [
+                                ("Contract", contract.get("gross_weight_kg")),
+                                ("P Inv", excel_pack.get("gross_weight_kg")),
+                            ],
+                        ),
+                    ],
+                    "Contract ↔ Excel P Inv (Tổng N.W. & G.W.)",
+                    "Contract / P Inv",
+                    "Cao",
+                )
+            )
+            for chk in checks:
+                source_map[chk["id"]] = (
+                    contract_files,
+                    excel_files,
+                    "contract_word",
+                    "excel_inv_pl",
+                )
+
+        elif phase_num == 3:
+            contract, contract_files = _resolve_fixed_doc(
+                docs_by_type, "contract_word"
+            )
+            po, po_files = _resolve_matching_doc(
+                docs_by_type,
+                "po_customer",
+                contract,
+                exclude_filenames=set(contract_files),
+            )
+            checks.append(
+                _check_group(
+                    "3.1",
+                    [
+                        {
+                            "label": "PO# (2 chiều)",
+                            "a": _po_number_set(po),
+                            "b": _po_number_set(contract),
+                            "mode": "set",
+                        }
+                    ],
+                    "PO ↔ Contract (PO# 2 chiều)",
+                    "PO / Contract",
+                )
+            )
+            source_map["3.1"] = (
+                po_files,
+                contract_files,
+                "po_customer",
+                "contract_word",
+            )
+
+        elif phase_num == 4:
+            invoice, invoice_files, bol, bol_files = _resolve_fixed_pair(
+                docs_by_type, "commercial_invoice", "bol"
+            )
+            checks.append(
+                _check_fuzzy(
+                    "4.1",
+                    _compose_pair(
+                        invoice.get("port_of_loading"),
+                        invoice.get("port_of_discharge"),
+                        "->",
+                    ),
+                    _compose_pair(
+                        bol.get("port_of_loading"),
+                        bol.get("port_of_discharge"),
+                        "->",
+                    ),
+                    "Commercial Invoice ↔ Telex HBL (Cảng xếp & Cảng dỡ)",
+                    threshold,
+                    "Commercial Invoice",
+                )
+            )
+            checks.append(
+                _check_fuzzy(
+                    "4.2",
+                    invoice.get("vessel_name") or invoice.get("means_of_transport"),
+                    bol.get("vessel_name") or bol.get("means_of_transport"),
+                    "Commercial Invoice ↔ Telex HBL (Tên tàu / MoT)",
+                    threshold,
+                    "Commercial Invoice",
+                )
+            )
+            for chk in checks:
+                source_map[chk["id"]] = (
+                    invoice_files,
+                    bol_files,
+                    "commercial_invoice",
+                    "bol",
+                )
+
+        elif phase_num == 5:
+            packing, packing_files, bol, bol_files = _resolve_fixed_pair(
+                docs_by_type, "packing_list", "bol"
+            )
+            checks.append(
+                _check_container_seal(
+                    "5.1",
+                    packing,
+                    bol,
+                    "Packing List ↔ Telex HBL (Container & Seal)",
+                    "Telex HBL",
+                )
+            )
+            checks.append(
+                _check_exact(
+                    "5.2",
+                    _compose_labeled(
+                        [
+                            ("Qty", packing.get("quantity_cases")),
+                            ("G.W.", packing.get("gross_weight_kg")),
+                        ]
+                    ),
+                    _compose_labeled(
+                        [
+                            ("Qty", bol.get("quantity_cases")),
+                            ("G.W.", bol.get("gross_weight_kg")),
+                        ]
+                    ),
+                    "Packing List ↔ Telex HBL (Số thùng & G.W.)",
+                    "Packing List",
+                    "Cao",
+                )
+            )
+            checks.append(
+                _check_group(
+                    "5.3",
+                    [
+                        {
+                            "label": "Seal No",
+                            "a": packing.get("seal_no"),
+                            "b": bol.get("seal_no"),
+                            "mode": "token_set",
+                        },
+                        {
+                            "label": "PO Number",
+                            "a": _po_number_set(packing),
+                            "b": _po_number_set(bol),
+                            "mode": "set",
+                        },
+                        {
+                            "label": "Ocean Vessel",
+                            "a": packing.get("vessel_name")
+                            or packing.get("means_of_transport"),
+                            "b": bol.get("vessel_name")
+                            or bol.get("means_of_transport"),
+                            "mode": "exact",
+                        },
+                        {
+                            "label": "Quantity",
+                            "a": packing.get("quantity_cases"),
+                            "b": bol.get("quantity_cases"),
+                            "mode": "number",
+                            "threshold": 100.0,
+                        },
+                    ],
+                    "Packing List ↔ Telex HBL (Seal No, PO Number, Ocean Vessel, Quantity)",
+                    "Packing List / Telex HBL",
+                )
+            )
+            for chk in checks:
+                source_map[chk["id"]] = (
+                    packing_files,
+                    bol_files,
+                    "packing_list",
+                    "bol",
+                )
+
+        elif phase_num == 6:
+            excel_pack, excel_files, packing, packing_files = _resolve_fixed_pair(
+                docs_by_type, "excel_inv_pl", "packing_list"
+            )
+            checks.append(
+                _check_weight_totals(
+                    "6.1",
+                    [
+                        (
+                            "Qty",
+                            [
+                                ("P Inv", excel_pack.get("quantity_cases")),
+                                ("Packing List", packing.get("quantity_cases")),
+                            ],
+                        ),
+                        (
+                            "N.W.",
+                            [
+                                ("P Inv", excel_pack.get("net_weight_kg")),
+                                ("Packing List", packing.get("net_weight_kg")),
+                            ],
+                        ),
+                        (
+                            "G.W.",
+                            [
+                                ("P Inv", excel_pack.get("gross_weight_kg")),
+                                ("Packing List", packing.get("gross_weight_kg")),
+                            ],
+                        ),
+                    ],
+                    "Excel P Inv ↔ Packing List (Qty & N.W./G.W.)",
+                    "Excel P Inv / Packing List",
+                    "Cao",
+                )
+            )
+            source_map["6.1"] = (
+                excel_files,
+                packing_files,
+                "excel_inv_pl",
+                "packing_list",
+            )
+
+        elif phase_num == 7:
+            co, co_files, invoice, invoice_files = _resolve_fixed_pair(
+                docs_by_type, "co", "commercial_invoice"
+            )
+            checks.append(
+                _check_fuzzy(
+                    "7.1",
+                    _compose_join(
+                        [co.get("seller_name"), co.get("buyer_name")]
+                    ),
+                    _compose_join(
+                        [invoice.get("seller_name"), invoice.get("buyer_name")]
+                    ),
+                    "CO CPTPP ↔ Commercial Invoice (Exporter & Importer)",
+                    threshold,
+                    "Commercial Invoice",
+                )
+            )
+            checks.append(
+                _check_exact(
+                    "7.2",
+                    co.get("invoice_no"),
+                    invoice.get("invoice_no"),
+                    "CO CPTPP ↔ Commercial Invoice (Số Invoice)",
+                    "Commercial Invoice",
+                )
+            )
+            for chk in checks:
+                source_map[chk["id"]] = (
+                    co_files,
+                    invoice_files,
+                    "co",
+                    "commercial_invoice",
+                )
+
+    elif partner_id == "loblaw":
+        if phase_num == 2:
+            contract, contract_files, excel_pack, excel_files = _resolve_fixed_pair(
+                docs_by_type, "contract_word", "excel_inv_pl"
+            )
+            checks.append(
+                _check_group(
+                    "2.1",
+                    [
+                        {
+                            "label": "PO# (2 chiều)",
+                            "a": _po_number_set(contract),
+                            "b": _po_number_set(excel_pack),
+                            "mode": "set",
+                        }
+                    ],
+                    "Contract ↔ Excel P Inv (PO# 2 chiều)",
+                    "Contract / Excel P Inv",
+                )
+            )
+            checks.append(
+                _check_exact(
+                    "2.2",
+                    _compose_labeled(
+                        [
+                            ("Qty", _fmt_num(contract.get("quantity_cases"))),
+                            ("Total", _fmt_num(contract.get("total_amount"))),
+                        ]
+                    ),
+                    _compose_labeled(
+                        [
+                            ("Qty", _fmt_num(excel_pack.get("quantity_cases"))),
+                            ("Total", _fmt_num(excel_pack.get("total_amount"))),
+                        ]
+                    ),
+                    "Contract ↔ Excel P Inv (Số lượng & Tổng tiền)",
+                    "Contract / Excel P Inv",
+                )
+            )
+            checks.append(
+                _check_weight_totals(
+                    "2.3",
+                    [
+                        (
+                            "N.W.",
+                            [
+                                ("Contract", contract.get("net_weight_kg")),
+                                ("P Inv", excel_pack.get("net_weight_kg")),
+                            ],
+                        ),
+                        (
+                            "G.W.",
+                            [
+                                ("Contract", contract.get("gross_weight_kg")),
+                                ("P Inv", excel_pack.get("gross_weight_kg")),
+                            ],
+                        ),
+                    ],
+                    "Contract ↔ Excel P Inv (Tổng N.W. & G.W.)",
+                    "Contract / Excel P Inv",
+                    "Cao",
+                )
+            )
+            for chk in checks:
+                source_map[chk["id"]] = (
+                    contract_files,
+                    excel_files,
+                    "contract_word",
+                    "excel_inv_pl",
+                )
+
+        elif phase_num == 3:
+            excel_pack, excel_files, bol, bol_files = _resolve_fixed_pair(
+                docs_by_type, "excel_inv_pl", "bol"
+            )
+            checks.append(
+                _check_group(
+                    "3.1",
+                    [
+                        {
+                            "label": "Cảng xếp",
+                            "a": excel_pack.get("port_of_loading"),
+                            "b": bol.get("port_of_loading"),
+                            "mode": "fuzzy",
+                            "threshold": threshold,
+                        },
+                        {
+                            "label": "Cảng dỡ",
+                            "a": excel_pack.get("port_of_discharge"),
+                            "b": bol.get("port_of_discharge"),
+                            "mode": "fuzzy",
+                            "threshold": threshold,
+                        },
+                        {
+                            "label": "PO# (2 chiều)",
+                            "a": _po_number_set(excel_pack),
+                            "b": _po_number_set(bol),
+                            "mode": "set",
+                        },
+                        {
+                            "label": "Means of Transport",
+                            "a": excel_pack.get("means_of_transport")
+                            or excel_pack.get("vessel_name"),
+                            "b": bol.get("means_of_transport")
+                            or bol.get("vessel_name"),
+                            "mode": "exact",
+                        },
+                        {
+                            "label": "Gross Weight",
+                            "a": excel_pack.get("gross_weight_kg"),
+                            "b": bol.get("gross_weight_kg"),
+                            "mode": "number",
+                            "threshold": 100.0,
+                        },
+                        {
+                            "label": "ETD ↔ Onboard",
+                            "a": excel_pack.get("etd"),
+                            "b": bol.get("on_board_date") or bol.get("departure_date"),
+                            "mode": "date",
+                        },
+                    ],
+                    "Excel P Inv ↔ FCR (Cảng xếp/dỡ, PO# 2 chiều, Means of Transport, Gross Weight, ETD ↔ Onboard)",
+                    "Excel P Inv / FCR",
+                )
+            )
+            source_map["3.1"] = (excel_files, bol_files, "excel_inv_pl", "bol")
+
+        elif phase_num == 4:
+            packing, packing_files, bol, bol_files = _resolve_fixed_pair(
+                docs_by_type, "packing_list", "bol"
+            )
+            checks.append(
+                _check_container_seal(
+                    "4.1",
+                    packing,
+                    bol,
+                    "Packing List ↔ FCR (Container & Seal)",
+                    "FCR",
+                )
+            )
             checks.append(
                 _check_group(
                     "4.2",
                     [
                         {
                             "label": "PO# (2 chiều)",
-                            "a": _po_number_set(packing, excel_pack),
+                            "a": _po_number_set(packing),
                             "b": _po_number_set(bol),
                             "mode": "set",
                         },
@@ -2161,183 +2729,59 @@ def _run_partner_phase(
                             "mode": "date",
                         },
                     ],
-                    "PKL ↔ FCR (PO# 2 chiều, Qty, Gross Weight, Means of Transport, ETD ↔ Onboard)",
+                    "Packing List ↔ FCR (PO# 2 chiều, Qty, Gross Weight, Means of Transport, ETD ↔ Onboard)",
                     "Packing List / FCR",
                 )
             )
-        else:
-            qty_a = _fmt_num(packing.get("quantity_cases"))
-            qty_b = _fmt_num(bol.get("quantity_cases"))
-            gw_a = _fmt_num(packing.get("gross_weight_kg"))
-            gw_b = _fmt_num(bol.get("gross_weight_kg"))
-            checks.append(
-                _check_exact(
-                    "4.2",
-                    _compose_labeled(
-                        [
-                            ("Qty", packing.get("quantity_cases")),
-                            ("G.W.", packing.get("gross_weight_kg")),
-                        ]
-                    ),
-                    _compose_labeled(
-                        [
-                            ("Qty", bol.get("quantity_cases")),
-                            ("G.W.", bol.get("gross_weight_kg")),
-                        ]
-                    ),
-                    "Packing List / Excel ↔ BOL / HBL / FCR (Số thùng & G.W.)",
-                    "Packing List / Excel",
-                    "Cao",
+            for chk in checks:
+                source_map[chk["id"]] = (
+                    packing_files,
+                    bol_files,
+                    "packing_list",
+                    "bol",
                 )
+
+        elif phase_num == 5:
+            contract, contract_files, packing, packing_files = _resolve_fixed_pair(
+                docs_by_type, "contract_word", "packing_list"
             )
-        source_map = {
-            "4.1": (packing_files, bol_files, "packing", "bol"),
-            "4.2": (packing_files, bol_files, "packing", "bol"),
-        }
-        contract, contract_files, _ = _resolve_role(docs_by_type, "contract")
-        has_weight_data = any(
-            value is not None
-            for value in (
-                contract.get("net_weight_kg"),
-                contract.get("gross_weight_kg"),
-                excel_pack.get("net_weight_kg"),
-                excel_pack.get("gross_weight_kg"),
-                packing.get("net_weight_kg"),
-                packing.get("gross_weight_kg"),
-                bol.get("gross_weight_kg"),
-                bol.get("net_weight_kg"),
-            )
-        )
-        if has_weight_data:
-            net_sources: list[tuple[str, Any]] = []
-            gross_sources: list[tuple[str, Any]] = []
-            for label, files, source in (
-                ("Contract", contract_files, contract),
-                ("Excel/PKL", excel_pack_files, excel_pack),
-                ("Packing List", packing_files, packing),
-            ):
-                if files:
-                    net_sources.append((label, source.get("net_weight_kg")))
-                    gross_sources.append(
-                        (label, source.get("gross_weight_kg"))
-                    )
-            if bol_files:
-                gross_sources.append(("BOL/FCR/HBL", bol.get("gross_weight_kg")))
-                if bol.get("net_weight_kg") is not None:
-                    net_sources.append(("BOL/FCR/HBL", bol.get("net_weight_kg")))
             checks.append(
                 _check_weight_totals(
-                    "4.3",
-                    [("N.W.", net_sources), ("G.W.", gross_sources)],
-                    "Contract/Excel ↔ PKL ↔ BOL/FCR/HBL (Tổng N.W. & G.W.)",
-                    "Contract / PKL / BOL",
+                    "5.1",
+                    [
+                        (
+                            "Qty",
+                            [
+                                ("Contract", contract.get("quantity_cases")),
+                                ("Packing List", packing.get("quantity_cases")),
+                            ],
+                        ),
+                        (
+                            "N.W.",
+                            [
+                                ("Contract", contract.get("net_weight_kg")),
+                                ("Packing List", packing.get("net_weight_kg")),
+                            ],
+                        ),
+                        (
+                            "G.W.",
+                            [
+                                ("Contract", contract.get("gross_weight_kg")),
+                                ("Packing List", packing.get("gross_weight_kg")),
+                            ],
+                        ),
+                    ],
+                    "Contract ↔ Packing List (Qty & Tổng N.W. & G.W.)",
+                    "Contract / Packing List",
                     "Cao",
                 )
             )
-            source_map["4.3"] = (
+            source_map["5.1"] = (
                 contract_files,
-                list(
-                    dict.fromkeys(
-                        [
-                            *excel_pack_files,
-                            *packing_files,
-                            *bol_files,
-                        ]
-                    )
-                ),
-                "contract",
-                "bol",
+                packing_files,
+                "contract_word",
+                "packing_list",
             )
-
-    elif phase_num == 5 and partner_id == "dollarama":
-        invoice, invoice_files, lot_list, lot_files = _resolve_pair(
-            docs_by_type, "invoice", "lot"
-        )
-        checks.append(
-            _check_exact(
-                "5.1",
-                _compose_labeled(
-                    [
-                        ("INV", coa.get("invoice_no")),
-                        ("CNTR", coa.get("container_no")),
-                    ]
-                ),
-                _compose_labeled(
-                    [
-                        ("INV", invoice.get("invoice_no")),
-                        (
-                            "CNTR",
-                            lot_list.get("container_no")
-                            or invoice.get("container_no"),
-                        ),
-                    ]
-                ),
-                "COA ↔ Invoice / Lot Code List (Invoice & Container)",
-                "Invoice / COA",
-            )
-        )
-        checks.append(
-            _check_exact(
-                "5.2",
-                coa.get("coa_result") or "",
-                "Pass",
-                "COA (Kết quả phân tích cảm quan / an toàn)",
-                "COA",
-            )
-        )
-        source_map = {
-            "5.1": (
-                coa_files,
-                lot_files if lot_files else invoice_files,
-                "coa",
-                "lot" if lot_files else "invoice",
-            ),
-            "5.2": (coa_files, [], "coa", ""),
-        }
-
-    elif (phase_num == 6 and partner_id == "dollarama") or (
-        phase_num == 5 and partner_id == "dan_d_food"
-    ):
-        co, co_files, invoice, invoice_files = _resolve_pair(
-            docs_by_type, "co", "invoice"
-        )
-        checks.append(
-            _check_fuzzy(
-                f"{phase_num}.1",
-                _compose_join(
-                    [co.get("seller_name"), co.get("buyer_name")]
-                ),
-                _compose_join(
-                    [invoice.get("seller_name"), invoice.get("buyer_name")]
-                ),
-                "CO CPTPP ↔ Invoice (Exporter & Importer)",
-                threshold,
-                "Invoice",
-            )
-        )
-        checks.append(
-            _check_exact(
-                f"{phase_num}.2",
-                co.get("invoice_no"),
-                invoice.get("invoice_no"),
-                "CO CPTPP ↔ Invoice (Số Invoice)",
-                "Invoice",
-            )
-        )
-        source_map = {
-            f"{phase_num}.1": (
-                co_files,
-                invoice_files,
-                "co",
-                "invoice",
-            ),
-            f"{phase_num}.2": (
-                co_files,
-                invoice_files,
-                "co",
-                "invoice",
-            ),
-        }
 
     _attach_sources(checks, source_map)
 

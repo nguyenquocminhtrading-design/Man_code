@@ -39,6 +39,7 @@ from partner_profiles import (
     get_partner_doc_types,
     get_partner_phase_definitions,
     get_partner_profile,
+    get_partner_profile_version,
 )
 from report_service import build_final_report, export_report_excel
 
@@ -135,9 +136,16 @@ def _get_session_detail(session_id: str) -> dict[str, Any]:
                 (session_id,),
             ).fetchall()
         ]
-    partner_id = str((session.get("source_of_truth") or {}).get("partner_id") or "sam")
+    sot = dict(session.get("source_of_truth") or {})
+    partner_id = str(sot.get("partner_id") or "sam")
     expected_phase_nums = get_partner_active_phase_nums(partner_id)
-    if [phase.get("phase_num") for phase in phases] != expected_phase_nums:
+    expected_profile_version = get_partner_profile_version(partner_id)
+    stored_profile_version = sot.get("profile_version")
+    if (
+        [phase.get("phase_num") for phase in phases] != expected_phase_nums
+        or stored_profile_version != expected_profile_version
+    ):
+        sot["profile_version"] = expected_profile_version
         with get_connection() as conn:
             conn.execute(
                 "DELETE FROM phase_results WHERE session_id = ?", (session_id,)
@@ -145,12 +153,13 @@ def _get_session_detail(session_id: str) -> dict[str, Any]:
             conn.execute(
                 """
                 UPDATE audit_sessions
-                SET current_phase = 1, status = 'IN_PROGRESS', updated_at = ?
+                SET source_of_truth_json = ?, current_phase = 1, status = 'IN_PROGRESS', updated_at = ?
                 WHERE id = ?
                 """,
-                (utc_now_iso(), session_id),
+                (json.dumps(sot, ensure_ascii=False), utc_now_iso(), session_id),
             )
         _init_phases_for_session(session_id, partner_id)
+        session["source_of_truth"] = sot
         session["current_phase"] = 1
         session["status"] = "IN_PROGRESS"
         with get_connection() as conn:
@@ -168,6 +177,9 @@ def _get_session_detail(session_id: str) -> dict[str, Any]:
         "phases": phases,
         "phase_definitions": get_partner_phase_definitions(partner_id),
         "doc_types": get_partner_doc_types(partner_id),
+        "default_thresholds": get_partner_profile(partner_id).get(
+            "default_thresholds", {}
+        ),
     }
 
 
@@ -340,6 +352,8 @@ def create_session(req: CreateSessionReq) -> dict[str, Any]:
     sid = str(uuid.uuid4())[:8]
     now = utc_now_iso()
     partner_id = str(req.source_of_truth.get("partner_id") or "sam")
+    sot = dict(req.source_of_truth)
+    sot["profile_version"] = get_partner_profile_version(partner_id)
     with get_connection() as conn:
         conn.execute(
             """
@@ -349,7 +363,7 @@ def create_session(req: CreateSessionReq) -> dict[str, Any]:
             (
                 sid,
                 req.title,
-                json.dumps(req.source_of_truth, ensure_ascii=False),
+                json.dumps(sot, ensure_ascii=False),
                 now,
                 now,
             ),
@@ -617,6 +631,9 @@ def load_sample_session(partner_id: str = "sam") -> dict[str, Any]:
                         "partner_id": resolved_partner,
                         "po": "po_customer",
                         "contract": "contract_word",
+                        "profile_version": get_partner_profile_version(
+                            resolved_partner
+                        ),
                     },
                     ensure_ascii=False,
                 ),
