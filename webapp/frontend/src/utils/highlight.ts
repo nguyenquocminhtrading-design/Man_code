@@ -12,10 +12,10 @@ const FIELD_CHECK_ALIASES: Record<string, string[]> = {
   container_rows: ['cntr', 'seal', 'gw', 'nw', 'qty', 'quantity', 'grossweight', 'netweight'],
   manufacture_date: ['mfg', 'manufacturedate', 'nsx', 'ngaysanxuat'],
   best_before_date: ['bbd', 'bestbefore', 'bestbeforedate', 'hansudung', 'expiry'],
-  departure_date: ['dep', 'departure', 'etd', 'ngaydi'],
+  departure_date: ['dep', 'departure', 'etd', 'etdonboard', 'ngaydi'],
   etd: ['dep', 'etd', 'etdonboard'],
   on_board_date: ['onboard', 'etdonboard', 'onboarddate'],
-  invoice_no: ['inv', 'invoiceno', 'invoicenumber', 'soinvoice', 'invoice'],
+  invoice_no: ['inv', 'invoiceno', 'invoicenumber', 'soinvoice', 'invoice', 'docno'],
   invoice_date: ['invoicedate', 'ngayinvoice', 'date'],
   contract_no: ['contractno', 'contract', 'docno', 'sohopdong'],
   po_no: ['po', 'ponumber', 'pono', 'po2chieu', 'sopo', 'so'],
@@ -138,6 +138,12 @@ function addScalarVariants(value: unknown, add: (term: string) => void): void {
     }
   }
 
+  if (raw.includes(', ')) {
+    for (const part of raw.split(/,\s+/)) {
+      const trimmed = part.trim();
+      if (trimmed.length >= 2) addScalarVariants(trimmed, add);
+    }
+  }
   if (/[;|/]/.test(raw) && !isoDate && !dayFirst) {
     for (const part of raw.split(/[;|/]+/)) {
       const trimmed = part.trim();
@@ -185,7 +191,7 @@ function splitNumberSafeCommas(text: string): string[] {
 export function parseCheckLabelValues(text?: string | null): Record<string, string[]> {
   const result: Record<string, string[]> = {};
   if (!text) return result;
-  const pattern = /(^|[\|,;\n]\s*)([^=|;\n]{1,80}?)\s*[=:]\s*/g;
+  const pattern = /(^|[\|,;\n]\s*)([^=|;,\n]{1,80}?)\s*[=:]\s*/g;
   const matches: Array<{ start: number; label: string; valueStart: number }> = [];
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(text)) !== null) {
@@ -220,14 +226,16 @@ function fieldAliases(fieldKey: string): Set<string> {
 }
 
 function labelMatchesAliases(label: string, aliases: Set<string>): boolean {
-  return (
-    aliases.has(label) ||
-    [...aliases].some(
-      (alias) =>
-        alias.length >= 2 &&
-        (label.includes(alias) || alias.includes(label)),
-    )
-  );
+  if (aliases.has(label)) return true;
+  for (const alias of aliases) {
+    if (alias.length >= 3 && (label.includes(alias) || alias.includes(label))) {
+      return true;
+    }
+    if (alias.length === 2 && label.startsWith(alias)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function checkTextHasFieldLabel(

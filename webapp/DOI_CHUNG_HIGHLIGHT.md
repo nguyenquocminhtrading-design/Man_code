@@ -13,9 +13,12 @@ Giao diện audit dùng hai khung preview nguồn để người dùng đối ch
    - Các giá trị trong `giá_trị_A` / `giá_trị_B` được tách theo nhãn (`Qty=`, `N.W.=`, `G.W.=`, `CNTR=`, `SEAL=`, ...) và tô sáng trong preview.
 3. Khi bấm vào một dòng trong bảng **Dữ liệu đã parse**:
    - Dòng được chọn nhận nền xanh dương.
-   - Preview file nguồn đó tô sáng giá trị tương ứng (kể cả khác định dạng số/ngày) và tự cuộn tới vùng tô.
+   - Hệ thống tự xác định check phù hợp theo field + file nguồn; nếu check có nhiều file ở một vế (ví dụ `Contract.xls; BOL.pdf`), tự chọn file chứa giá trị/ngữ cảnh cần đối chiếu và vẫn giữ đủ danh sách file trong dropdown.
+   - **Cả hai khung preview Nguồn A ↔ Nguồn B luôn được đồng bộ mở đúng cặp file của check đó**; dòng trạng thái hiển thị `Check X • Nguồn A: ... ↔ Nguồn B: ...`.
+   - Preview file nguồn được bấm tô sáng giá trị tương ứng (kể cả khác định dạng số/ngày) và tự cuộn tới vùng tô.
    - Phía đối chứng: dòng cùng trường (ví dụ cùng `gross_weight_kg`) được tô màu vàng cam; preview phía đối chứng tô giá trị counterpart tương ứng trong chuỗi check đang chọn và tự chuyển trang/sheet/cuộn tới vùng tô.
    - Với field dạng danh sách object (`container_rows`, `lot_rows`, `container_seal_pairs`, `bol_table_rows`): bảng parse hiển thị thêm các dòng con; bấm vào dòng con nào sẽ highlight đúng giá trị con đó.
+   - Áp dụng cho mọi khách hàng (SAM, Dollarama, London Drug, Loblaw): alias nhận diện field bao gồm cả nhãn composite như `Seal No`, `PO Number`, `Ocean Vessel`, `Quantity`, `Gross Weight`, `Means of Transport`, `ETD ↔ Onboard`, `Cảng xếp`, `Cảng dỡ`, `PO# (2 chiều)`, `N.W./G.W. Contract/Excel`...
 4. Khi bấm vào ô **Nguồn A** hoặc **Nguồn B** trong bảng check:
    - Màu xanh dương và vàng cam được đảo ngược.
    - Selection cũ từ bảng parse được xóa để tránh tô sáng stale.

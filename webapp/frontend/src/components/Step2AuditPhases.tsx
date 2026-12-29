@@ -160,6 +160,35 @@ function flattenExtractedRows(extracted: Record<string, unknown>): ExtractedDisp
   return rows;
 }
 
+function splitSourceFiles(value?: string | null): string[] {
+  return (value ?? '')
+    .split(';')
+    .map((name) => name.trim())
+    .filter(
+      (name) =>
+        Boolean(name) &&
+        !name.startsWith('Thiếu file') &&
+        name !== 'Không có file đối chiếu',
+    );
+}
+
+function pickPreviewFile(
+  candidates: string[],
+  documents: SessionDetail['documents'],
+  targetVariants: string[],
+): string {
+  if (!candidates.length) return '';
+  if (targetVariants.length) {
+    const matched = candidates.find((name) => {
+      const document = documents.find((item) => item.filename === name);
+      if (!document) return false;
+      return matchesAnyVariant(JSON.stringify(document.extracted ?? {}), targetVariants);
+    });
+    if (matched) return matched;
+  }
+  return candidates[0];
+}
+
 function scrollHighlightIntoView(mark: HTMLElement, viewport: HTMLElement | null): void {
   if (!viewport) return;
   const markRect = mark.getBoundingClientRect();
@@ -1087,7 +1116,7 @@ interface SourcePreviewPaneProps {
   sessionId: string;
   title: string;
   documents: SessionDetail['documents'];
-  initialFilename?: string;
+  desiredFilename?: string;
   highlightVariants: string[];
   highlightMode?: HighlightMode;
   selectedField: FieldSelection | null;
@@ -1104,7 +1133,7 @@ function SourcePreviewPane({
   sessionId,
   title,
   documents,
-  initialFilename,
+  desiredFilename,
   highlightVariants,
   highlightMode = 'none',
   selectedField,
@@ -1116,11 +1145,20 @@ function SourcePreviewPane({
   activeCheckId,
   onSelectField,
 }: SourcePreviewPaneProps) {
-  const [selectedFilename, setSelectedFilename] = useState(initialFilename ?? '');
+  const [selectedFilename, setSelectedFilename] = useState(desiredFilename ?? '');
   useEffect(() => {
-    if (initialFilename) setSelectedFilename(initialFilename);
-  }, [initialFilename]);
-  const document = documents.find((item) => item.filename === selectedFilename) ?? documents[0];
+    if (desiredFilename) setSelectedFilename(desiredFilename);
+  }, [desiredFilename, selectionNonce, activeCheckId, side]);
+  const desiredMissing =
+    Boolean(desiredFilename) &&
+    !documents.some((item) => item.filename === desiredFilename);
+  const document = desiredMissing
+    ? undefined
+    : documents.find((item) => item.filename === selectedFilename) ??
+      (desiredFilename
+        ? documents.find((item) => item.filename === desiredFilename)
+        : undefined) ??
+      documents[0];
   const extractedRows = document
     ? flattenExtractedRows(
         document.extracted as unknown as Record<string, unknown>,
@@ -1146,6 +1184,7 @@ function SourcePreviewPane({
         <div className="min-w-0">
           <h4 className="text-xs font-bold text-dof-navy">{title}</h4>
           <p className="truncate text-[10px] text-slate-500">
+            {activeCheckId ? `Check ${activeCheckId} • ` : ''}
             {document?.filename ?? 'Chưa có file nguồn'}
           </p>
         </div>
@@ -1258,6 +1297,10 @@ function SourcePreviewPane({
             />
           </div>
         </div>
+      ) : desiredMissing ? (
+        <div className="p-4 text-xs text-amber-800">
+          Không tìm thấy file <strong>{desiredFilename}</strong> trong danh sách chứng từ của phase này.
+        </div>
       ) : (
         <div className="p-4 text-xs text-slate-500">Phase này chưa có chứng từ gắn trực tiếp với nguồn này.</div>
       )}
@@ -1301,6 +1344,22 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
     setActiveSide(null);
     setSelectedField(null);
   }, [selectedPhase]);
+
+  useEffect(() => {
+    const phaseChecks =
+      session.phases.find((phase) => phase.phase_num === selectedPhase)?.checks ?? [];
+    if (!phaseChecks.length) return;
+    setActiveCheckId((previous) => {
+      if (previous && phaseChecks.some((check) => check.id === previous)) {
+        return previous;
+      }
+      if (selectedPhase === 1) {
+        const preferred = phaseChecks.find((check) => check.id === '1.4');
+        if (preferred) return preferred.id;
+      }
+      return phaseChecks[0].id;
+    });
+  }, [selectedPhase, session.phases]);
 
   const phaseObj = session.phases.find((p) => p.phase_num === selectedPhase);
   const phaseDef = session.phase_definitions.find((d) => d.num === selectedPhase);
@@ -1444,6 +1503,30 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
       ? buildHighlightVariants(selectedField.value)
       : counterpartVariantsForField(activeCheck?.giá_trị_B, selectedField.key)
     : checkVariantsB;
+  const checkFilesA = splitSourceFiles(activeCheck?.source_file_1);
+  const checkFilesB = splitSourceFiles(activeCheck?.source_file_2);
+  const desiredFileA =
+    selectedField?.side === 'A' && selectedField.filename
+      ? selectedField.filename
+      : pickPreviewFile(
+          checkFilesA,
+          session.documents,
+          selectedField?.side === 'B' ? highlightVariantsA : [],
+        ) ||
+        checkFilesA[0] ||
+        sourceDocumentsA[0]?.filename ||
+        '';
+  const desiredFileB =
+    selectedField?.side === 'B' && selectedField.filename
+      ? selectedField.filename
+      : pickPreviewFile(
+          checkFilesB,
+          session.documents,
+          selectedField?.side === 'A' ? highlightVariantsB : [],
+        ) ||
+        checkFilesB[0] ||
+        sourceDocumentsB[0]?.filename ||
+        '';
 
   const handleSelectField = (field: FieldSelection) => {
     const hasFieldLabel = (check: AuditCheck) =>
@@ -1676,16 +1759,22 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
             <div>
               <h4 className="text-sm font-bold text-dof-navy">Preview đối chứng hai nguồn • P{selectedPhase}</h4>
               <p className="mt-0.5 text-[11px] text-slate-500">
-                Bấm vào một dòng trong bảng đối chứng bên dưới để đồng bộ đúng cặp file Nguồn A ↔ Nguồn B lên khung Preview lớn.
+                Bấm vào một dòng trong bảng đối chứng hoặc một trường dữ liệu đã parse để đồng bộ đúng cặp file Nguồn A ↔ Nguồn B lên khung Preview lớn.
               </p>
+              {activeCheck && (
+                <p className="mt-1 rounded border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[10px] font-medium text-slate-700">
+                  Check {activeCheck.id} • Nguồn A: <strong>{desiredFileA || 'Chưa có file'}</strong> ↔ Nguồn B:{' '}
+                  <strong>{desiredFileB || 'Chưa có file'}</strong>
+                </p>
+              )}
             </div>
             <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
               <SourcePreviewPane
                 key={`${selectedPhase}-source-a`}
                 sessionId={session.session.id}
-                title={selectedPhase === 1 && activeCheck?.id === '1.4' ? 'Nguồn A • Commercial Invoice' : 'Nguồn A • Chứng từ gốc (Report / PO)' }
+                title="Nguồn A • Chứng từ gốc"
                 documents={sourceDocumentsA}
-                initialFilename={activeCheck?.source_file_1?.split(';')[0]?.trim()}
+                desiredFilename={desiredFileA}
                 highlightVariants={highlightVariantsA}
                 highlightMode={highlightMode('A')}
                 selectedField={selectedField}
@@ -1700,9 +1789,9 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
               <SourcePreviewPane
                 key={`${selectedPhase}-source-b`}
                 sessionId={session.session.id}
-                title={selectedPhase === 1 && activeCheck?.id === '1.4' ? 'Nguồn B • BOL' : 'Nguồn B • Chứng từ đối chiếu'}
+                title="Nguồn B • Chứng từ đối chiếu"
                 documents={sourceDocumentsB}
-                initialFilename={activeCheck?.source_file_2?.split(';')[0]?.trim()}
+                desiredFilename={desiredFileB}
                 highlightVariants={highlightVariantsB}
                 highlightMode={highlightMode('B')}
                 selectedField={selectedField}
