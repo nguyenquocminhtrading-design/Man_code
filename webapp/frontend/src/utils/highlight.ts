@@ -92,7 +92,11 @@ function addDateVariants(
   const mm = String(month).padStart(2, '0');
   add(`${dd}/${mm}/${year}`);
   add(`${day}/${month}/${year}`);
+  add(`${mm}/${dd}/${year}`);
+  add(`${month}/${day}/${year}`);
+  add(`${dd}-${monthName}-${year}`);
   add(`${dd}/${monthName}/${year}`);
+  add(`${day}/${monthName}/${year}`);
   add(`${day} ${monthName} ${year}`);
   add(`${dd} ${monthName} ${year}`);
   add(`${day} ${monthName}., ${year}`);
@@ -107,6 +111,18 @@ function addDateVariants(
   add(`${year}-${mm}-${dd}`);
 }
 
+function addTrimmedNumberVariants(value: number, add: (term: string) => void): void {
+  for (const decimals of [0, 2, 3]) {
+    const fixed = value.toFixed(decimals);
+    const trimmed = fixed.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+    add(trimmed);
+    const grouped = formatWithThousands(value, decimals)
+      .replace(/(\.\d*?)0+$/, '$1')
+      .replace(/\.$/, '');
+    add(grouped);
+  }
+}
+
 function addScalarVariants(value: unknown, add: (term: string) => void): void {
   if (value === null || value === undefined) return;
   if (typeof value === 'number') {
@@ -117,6 +133,7 @@ function addScalarVariants(value: unknown, add: (term: string) => void): void {
       add(formatWithThousands(value, 0));
       add(formatWithThousands(value, 2));
       add(formatWithThousands(value, 3));
+      addTrimmedNumberVariants(value, add);
       if (Number.isInteger(value)) {
         add(formatWithThousands(value, 2).replace(/\.00$/, ''));
       }
@@ -138,7 +155,19 @@ function addScalarVariants(value: unknown, add: (term: string) => void): void {
       add(formatWithThousands(numberValue, 0));
       add(formatWithThousands(numberValue, 2));
       add(formatWithThousands(numberValue, 3));
+      addTrimmedNumberVariants(numberValue, add);
     }
+  }
+
+  const ipoMatch = raw.match(/^IPO\s*(\d{8,})$/i);
+  if (ipoMatch) {
+    add(`IPO${ipoMatch[1]}`);
+    add(`IPO ${ipoMatch[1]}`);
+  }
+
+  if (/-/.test(raw) && /[A-Za-z]/.test(raw) && /\d/.test(raw) && raw.length <= 30) {
+    add(raw.replace(/-/g, ''));
+    add(raw.replace(/-/g, ' '));
   }
 
   const isoDate = raw.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
@@ -146,9 +175,33 @@ function addScalarVariants(value: unknown, add: (term: string) => void): void {
     addDateVariants(Number(isoDate[1]), Number(isoDate[2]), Number(isoDate[3]), add);
   }
 
-  const dayFirst = raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
-  if (dayFirst) {
-    addDateVariants(Number(dayFirst[3]), Number(dayFirst[2]), Number(dayFirst[1]), add);
+  const numericDate = raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (numericDate) {
+    const year = Number(numericDate[3]);
+    const first = Number(numericDate[1]);
+    const second = Number(numericDate[2]);
+    addDateVariants(year, second, first, add);
+    addDateVariants(year, first, second, add);
+  }
+
+  if (raw.includes(' / ')) {
+    for (const part of raw.split(' / ')) {
+      const trimmed = part.trim();
+      if (trimmed.length >= 2) add(trimmed);
+    }
+  }
+
+  if (/\d/.test(raw)) {
+    const words = raw.split(/\s+/).filter(Boolean);
+    if (words.length >= 2 && words.length <= 4) {
+      for (const word of words) {
+        const cleaned = word.replace(/[.,;:]+$/g, '');
+        if (cleaned.length >= 3) add(cleaned);
+      }
+      if (words.length >= 3) {
+        add(words.slice(0, 2).join(' ').replace(/[.,;:]+$/g, ''));
+      }
+    }
   }
 
   if (/[A-Za-z]/.test(raw) && /[.’'\-–—_]/.test(raw)) {
@@ -167,14 +220,8 @@ function addScalarVariants(value: unknown, add: (term: string) => void): void {
       for (const part of commaParts) addScalarVariants(part, add);
     }
   }
-  if (/[;|/]/.test(raw) && !isoDate && !dayFirst && !raw.includes(' ')) {
+  if (/[;|/]/.test(raw) && !isoDate && !numericDate && !raw.includes(' ')) {
     for (const part of raw.split(/[;|/]+/)) {
-      const trimmed = part.trim();
-      if (trimmed.length >= 2) add(trimmed);
-    }
-  }
-  if (raw.includes(' / ')) {
-    for (const part of raw.split(' / ')) {
       const trimmed = part.trim();
       if (trimmed.length >= 2) add(trimmed);
     }

@@ -58,6 +58,8 @@ export const api = {
     `/api/sessions/${sessionId}/documents/${documentId}/preview`,
   documentSheetsUrl: (sessionId: string, documentId: number) =>
     `/api/sessions/${sessionId}/documents/${documentId}/sheets`,
+  documentOcrBoxesUrl: (sessionId: string, documentId: number, page = 1) =>
+    `/api/sessions/${sessionId}/documents/${documentId}/ocr-boxes?page=${page}`,
   documentFileUrl: (sessionId: string, documentId: number) =>
     `/api/sessions/${sessionId}/documents/${documentId}/file`,
   deleteDoc: (sessionId: string, documentId: number) =>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -27,7 +27,6 @@ import type { AuditCheck, CheckStatus, SessionDetail } from '../types/audit';
 import {
   buildHighlightVariants,
   checkTextHasFieldLabel,
-  counterpartVariantsForField,
   escapeHtml,
   extractHighlightTerms,
   fieldContextScore,
@@ -59,11 +58,32 @@ const STATUS_BADGE: Record<CheckStatus, string> = {
   NA: 'bg-slate-100 text-slate-600 border-slate-200',
 };
 
-function formatPreviewValue(value: unknown): string {
-  if (Array.isArray(value)) {
-    return value.map((item) => (typeof item === 'object' && item !== null ? JSON.stringify(item) : String(item))).join(', ');
+function cleanJsonNumber(_key: string, value: unknown): unknown {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return Number(value.toPrecision(12));
   }
-  if (typeof value === 'object' && value !== null) return JSON.stringify(value);
+  return value;
+}
+
+function formatPreviewValue(value: unknown): string {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return String(value);
+    return String(Number.isInteger(value) ? value : Number(value.toPrecision(12)));
+  }
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => {
+        if (typeof item === 'number') return formatPreviewValue(item);
+        if (typeof item === 'object' && item !== null) {
+          return JSON.stringify(item, cleanJsonNumber);
+        }
+        return String(item);
+      })
+      .join(', ');
+  }
+  if (typeof value === 'object' && value !== null) {
+    return JSON.stringify(value, cleanJsonNumber);
+  }
   return String(value);
 }
 
@@ -457,11 +477,23 @@ function SpreadsheetPreview({
     const frame = window.requestAnimationFrame(() => {
       const wrap = tableWrapRef.current;
       if (!wrap) return;
-      const cell = wrap.querySelector<HTMLElement>('[data-highlight-match="true"]');
+      const sheetBest = matchSummary.bestBySheet[selectedSheet];
+      const targetBest = sheetBest
+        ? { ...sheetBest, sheet: selectedSheet }
+        : matchSummary.best;
+      let cell: HTMLElement | null = null;
+      if (targetBest && targetBest.sheet === selectedSheet) {
+        cell = wrap.querySelector<HTMLElement>(
+          `[data-highlight-match="true"][data-cell-row="${targetBest.rowIndex}"][data-cell-col="${targetBest.columnIndex}"]`,
+        );
+      }
+      if (!cell) {
+        cell = wrap.querySelector<HTMLElement>('[data-highlight-match="true"]');
+      }
       if (cell) scrollHighlightIntoView(cell, wrap);
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [selectedSheet, page, highlightKey, workbook, selectionNonce]);
+  }, [selectedSheet, page, highlightKey, workbook, selectionNonce, matchSummary]);
 
   const sheet = workbook.sheets.find((item) => item.name === selectedSheet) ?? workbook.sheets[0];
   if (!sheet) return <p className="p-3 text-xs text-amber-800">Không có worksheet để xem.</p>;
@@ -550,6 +582,8 @@ function SpreadsheetPreview({
                     <td
                       key={columnIndex}
                       data-highlight-match={matched ? 'true' : undefined}
+                      data-cell-row={matched ? startRow + rowIndex : undefined}
+                      data-cell-col={matched ? columnIndex : undefined}
                       className={`max-w-64 border border-slate-200 px-2 py-1 align-top ${
                         matched ? cellHighlightClass : ''
                       }`}
@@ -760,6 +794,80 @@ function mapRangesToPdfItems(
   return Object.keys(result).length ? result : null;
 }
 
+interface OcrWordBox {
+  text: string;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+interface OcrLine {
+  text: string;
+  words: OcrWordBox[];
+}
+
+interface OcrBoxesResponse {
+  page?: number;
+  page_count?: number;
+  lines: OcrLine[];
+}
+
+interface OcrMark {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+function mapRangesToOcrMarks(lines: OcrLine[], variants: string[]): OcrMark[] {
+  const marks: OcrMark[] = [];
+  for (const line of lines) {
+    if (!line.words?.length) continue;
+    let offset = 0;
+    const wordRanges: Array<{ word: OcrWordBox; start: number; end: number }> = [];
+    const parts: string[] = [];
+    for (const word of line.words) {
+      if (offset > 0) offset += 1;
+      wordRanges.push({ word, start: offset, end: offset + word.text.length });
+      parts.push(word.text);
+      offset += word.text.length;
+    }
+    const combined = parts.join(' ');
+    const ranges = findMatchRanges(combined, variants);
+    if (!ranges.length) continue;
+    for (const [start, end] of ranges) {
+      const hitWords = wordRanges
+        .filter((entry) => entry.end > start && entry.start < end)
+        .map((entry) => entry.word);
+      if (!hitWords.length) continue;
+      const x0 = Math.min(...hitWords.map((word) => word.x0));
+      const y0 = Math.min(...hitWords.map((word) => word.y0));
+      const x1 = Math.max(...hitWords.map((word) => word.x1));
+      const y1 = Math.max(...hitWords.map((word) => word.y1));
+      marks.push({
+        left: x0 * 100,
+        top: y0 * 100,
+        width: Math.max(0.5, (x1 - x0) * 100),
+        height: Math.max(0.5, (y1 - y0) * 100),
+      });
+    }
+  }
+  return marks;
+}
+
+function ocrMarkStyle(tone: HighlightTone): CSSProperties {
+  const colors: Record<HighlightTone, { background: string; border: string }> = {
+    selected: { background: 'rgba(147, 197, 253, 0.45)', border: '#3b82f6' },
+    counterpart: { background: 'rgba(253, 230, 138, 0.5)', border: '#f59e0b' },
+    neutral: { background: 'rgba(253, 230, 138, 0.5)', border: '#f59e0b' },
+  };
+  return {
+    backgroundColor: colors[tone].background,
+    boxShadow: `inset 0 0 0 1.5px ${colors[tone].border}`,
+  };
+}
+
 interface OriginalDocumentPreviewProps {
   sessionId: string;
   document: SessionDetail['documents'][number];
@@ -791,6 +899,9 @@ function OriginalDocumentPreview({
     Record<number, Record<number, Array<[number, number]>>>
   >({});
   const [pdfNoTextLayer, setPdfNoTextLayer] = useState(false);
+  const [ocrLines, setOcrLines] = useState<OcrLine[]>([]);
+  const [ocrLoading, setOcrLoading] = useState(false);
+  const [ocrError, setOcrError] = useState('');
   const pdfTextCacheRef = useRef<{ url: string; pages: string[][] } | null>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const dragOrigin = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
@@ -800,6 +911,7 @@ function OriginalDocumentPreview({
   const previewPage = isTiff ? pageNumber : 1;
   const highlightKey = highlightVariants.join('\u0001');
   const tone = highlightTone(highlightMode);
+  const hasHighlightVariants = highlightVariants.length > 0;
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('button, select, input, a')) return;
@@ -858,6 +970,9 @@ function OriginalDocumentPreview({
     setWorkbook(null);
     setPreviewError('');
     setPreviewLoading(true);
+    setOcrLines([]);
+    setOcrError('');
+    setOcrLoading(false);
 
     const spreadsheet = extension === 'xls' || extension === 'xlsx';
     const url = spreadsheet
@@ -997,6 +1112,87 @@ function OriginalDocumentPreview({
     highlightFieldKey,
     preferTotal,
   ]);
+
+  useEffect(() => {
+    if (
+      extension !== 'pdf' ||
+      !previewUrl ||
+      !pdfNoTextLayer ||
+      !hasHighlightVariants
+    ) {
+      setOcrLines([]);
+      setOcrError('');
+      setOcrLoading(false);
+      return;
+    }
+    let cancelled = false;
+    const controller = new AbortController();
+    setOcrLines([]);
+    setOcrLoading(true);
+    setOcrError('');
+    fetch(api.documentOcrBoxesUrl(sessionId, document.id, pageNumber), {
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        if (!response.ok) {
+          let message = `Không OCR được trang (HTTP ${response.status}).`;
+          try {
+            const body = await response.json();
+            if (typeof body.detail === 'string') message = body.detail;
+          } catch {
+            // Keep HTTP status message.
+          }
+          throw new Error(message);
+        }
+        return response.json() as Promise<OcrBoxesResponse>;
+      })
+      .then((result) => {
+        if (!cancelled) setOcrLines(result.lines ?? []);
+      })
+      .catch((reason: unknown) => {
+        if (
+          !cancelled &&
+          !(reason instanceof DOMException && reason.name === 'AbortError')
+        ) {
+          setOcrError(
+            reason instanceof Error ? reason.message : 'Lỗi OCR trang scan.',
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setOcrLoading(false);
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [
+    extension,
+    previewUrl,
+    pdfNoTextLayer,
+    hasHighlightVariants,
+    pageNumber,
+    sessionId,
+    document.id,
+  ]);
+
+  const ocrMarks = useMemo(
+    () =>
+      pdfNoTextLayer && hasHighlightVariants
+        ? mapRangesToOcrMarks(ocrLines, highlightVariants)
+        : [],
+    [pdfNoTextLayer, hasHighlightVariants, ocrLines, highlightKey],
+  );
+
+  useEffect(() => {
+    if (!ocrMarks.length) return;
+    const frame = window.requestAnimationFrame(() => {
+      const viewport = viewportRef.current;
+      const mark = viewport?.querySelector<HTMLElement>('[data-ocr-mark="true"]');
+      if (mark && viewport) scrollHighlightIntoView(mark, viewport);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [ocrMarks]);
 
   useEffect(() => {
     if (extension !== 'pdf' || !highlightVariants.length) return;
@@ -1142,7 +1338,13 @@ function OriginalDocumentPreview({
         >
           {pdfNoTextLayer && highlightVariants.length > 0 && (
             <p className="mb-2 rounded border border-amber-200 bg-amber-50 p-2 text-[10px] text-amber-800">
-              PDF không có text layer (file scan/ảnh) nên không thể tô chính xác vùng cần xem; dữ liệu parse ở bảng trên vẫn được đối chiếu.
+              {ocrLoading
+                ? 'PDF không có text layer — đang OCR trang scan để tô vùng tương ứng…'
+                : ocrError
+                  ? `PDF không có text layer; OCR lỗi: ${ocrError}`
+                  : ocrMarks.length > 0
+                    ? `PDF không có text layer — đã tô ${ocrMarks.length} vùng theo OCR.`
+                    : 'PDF không có text layer — OCR không tìm thấy giá trị cần đối chiếu trên trang này.'}
             </p>
           )}
           <div className="mb-2 flex items-center justify-center gap-2">
@@ -1170,17 +1372,40 @@ function OriginalDocumentPreview({
             onLoadError={(error) => setPreviewError(`Không đọc được PDF: ${error.message}`)}
             loading={<div className="p-6 text-center text-xs text-slate-500">Đang giải mã PDF…</div>}
           >
-            <Page
-              pageNumber={pageNumber}
-              width={Math.round(620 * zoom)}
-              customTextRenderer={({ str, itemIndex }) => {
-                const ranges = pdfItemHighlights[pageNumber]?.[itemIndex];
-                if (ranges?.length) {
-                  return renderRangesHtml(str, ranges, tone);
-                }
-                return renderHighlightedHtml(str, highlightVariants, tone);
-              }}
-            />
+            <div
+              className="relative mx-auto"
+              style={{ width: Math.round(620 * zoom) }}
+            >
+              <Page
+                pageNumber={pageNumber}
+                width={Math.round(620 * zoom)}
+                customTextRenderer={({ str, itemIndex }) => {
+                  const ranges = pdfItemHighlights[pageNumber]?.[itemIndex];
+                  if (ranges?.length) {
+                    return renderRangesHtml(str, ranges, tone);
+                  }
+                  return renderHighlightedHtml(str, highlightVariants, tone);
+                }}
+              />
+              {pdfNoTextLayer && highlightVariants.length > 0 && ocrMarks.length > 0 && (
+                <div className="pointer-events-none absolute inset-0">
+                  {ocrMarks.map((mark, index) => (
+                    <span
+                      key={`${index}-${mark.left}-${mark.top}`}
+                      data-ocr-mark="true"
+                      className="absolute rounded-sm"
+                      style={{
+                        left: `${mark.left}%`,
+                        top: `${mark.top}%`,
+                        width: `${mark.width}%`,
+                        height: `${mark.height}%`,
+                        ...ocrMarkStyle(tone),
+                      }}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
           </PdfDocument>
         </div>
       </div>
@@ -1622,6 +1847,9 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
   };
   const checkVariantsA = extractHighlightTerms(activeCheck?.giá_trị_A);
   const checkVariantsB = extractHighlightTerms(activeCheck?.giá_trị_B);
+  const checkVariants = [...new Set([...checkVariantsA, ...checkVariantsB])].sort(
+    (a, b) => b.length - a.length,
+  );
   const checkFilesA = splitSourceFiles(activeCheck?.source_file_1);
   const checkFilesB = splitSourceFiles(activeCheck?.source_file_2);
   let desiredFileA = '';
@@ -1635,7 +1863,7 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
         '';
       desiredFileB =
         pickCounterpartFileForField(checkFilesB, session.documents, selectedField) ||
-        pickPreviewFile(checkFilesB, session.documents, checkVariantsB) ||
+        pickPreviewFile(checkFilesB, session.documents, checkVariants) ||
         checkFilesB[0] ||
         sourceDocumentsB[0]?.filename ||
         '';
@@ -1647,19 +1875,19 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
         '';
       desiredFileA =
         pickCounterpartFileForField(checkFilesA, session.documents, selectedField) ||
-        pickPreviewFile(checkFilesA, session.documents, checkVariantsA) ||
+        pickPreviewFile(checkFilesA, session.documents, checkVariants) ||
         checkFilesA[0] ||
         sourceDocumentsA[0]?.filename ||
         '';
     }
   } else {
     desiredFileA =
-      pickPreviewFile(checkFilesA, session.documents, checkVariantsA) ||
+      pickPreviewFile(checkFilesA, session.documents, checkVariants) ||
       checkFilesA[0] ||
       sourceDocumentsA[0]?.filename ||
       '';
     desiredFileB =
-      pickPreviewFile(checkFilesB, session.documents, checkVariantsB) ||
+      pickPreviewFile(checkFilesB, session.documents, checkVariants) ||
       checkFilesB[0] ||
       sourceDocumentsB[0]?.filename ||
       '';
@@ -1672,20 +1900,23 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
   const counterpartValuesB = selectedField
     ? getDocumentFieldValues(activeDocB, selectedField.path, selectedField.key)
     : [];
+  const selectedValueVariants = selectedField
+    ? buildHighlightVariants(selectedField.value)
+    : [];
   const highlightVariantsA = selectedField
     ? selectedField.side === 'A'
-      ? buildHighlightVariants(selectedField.value)
+      ? selectedValueVariants
       : counterpartValuesA.length
         ? buildHighlightVariants(counterpartValuesA)
-        : counterpartVariantsForField(activeCheck?.giá_trị_A, selectedField.key, false)
-    : checkVariantsA;
+        : selectedValueVariants
+    : checkVariants;
   const highlightVariantsB = selectedField
     ? selectedField.side === 'B'
-      ? buildHighlightVariants(selectedField.value)
+      ? selectedValueVariants
       : counterpartValuesB.length
         ? buildHighlightVariants(counterpartValuesB)
-        : counterpartVariantsForField(activeCheck?.giá_trị_B, selectedField.key, false)
-    : checkVariantsB;
+        : selectedValueVariants
+    : checkVariants;
 
   const handleSelectField = (field: FieldSelection) => {
     const hasFieldLabel = (check: AuditCheck) =>
