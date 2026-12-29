@@ -55,11 +55,14 @@ interface Step2AuditPhasesProps {
 const DEFAULT_PHASE_FUZZY: Record<number, number> = {
   1: 80,
   2: 80,
-  3: 50,
-  4: 80,
-  5: 80,
+  3: 80,
+  4: 50,
+  5: 50,
   6: 80,
-  7: 50,
+  7: 80,
+  8: 80,
+  9: 80,
+  10: 50,
 };
 
 const STATUS_BADGE: Record<CheckStatus, string> = {
@@ -1328,18 +1331,6 @@ function SourcePreviewPane({
         </div>
         {document && (
           <div className="flex shrink-0 items-center gap-2">
-            {documents.length > 1 && (
-              <select
-                aria-label={`Chọn file ${title}`}
-                value={document.filename}
-                onChange={(event) => setSelectedFilename(event.target.value)}
-                className="max-w-40 rounded border border-dof-border px-2 py-1 text-[10px]"
-              >
-                {documents.map((item) => (
-                  <option key={item.id} value={item.filename}>{item.filename}</option>
-                ))}
-              </select>
-            )}
             <a
               href={api.documentFileUrl(sessionId, document.id)}
               className="inline-flex items-center gap-1 text-[10px] font-semibold text-dof-crimson hover:underline"
@@ -1491,10 +1482,6 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
       if (previous && phaseChecks.some((check) => check.id === previous)) {
         return previous;
       }
-      if (selectedPhase === 1) {
-        const preferred = phaseChecks.find((check) => check.id === '1.4');
-        if (preferred) return preferred.id;
-      }
       return phaseChecks[0].id;
     });
   }, [selectedPhase, session.phases]);
@@ -1621,9 +1608,7 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
   const sourceDocumentsA = sourceDocuments('source_file_1');
   const sourceDocumentsB = sourceDocuments('source_file_2');
   const activeCheck =
-    checks.find((c) => c.id === activeCheckId) ??
-    (selectedPhase === 1 ? checks.find((c) => c.id === '1.4') : undefined) ??
-    checks[0];
+    checks.find((c) => c.id === activeCheckId) ?? checks[0];
   const highlightMode = (side: 'A' | 'B'): HighlightMode => {
     if (!activeCheckId && !selectedField) return 'none';
     if (!activeSide) return 'neutral';
@@ -1733,7 +1718,7 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
           <div>
             <h2 className="text-sm font-bold text-dof-navy">Tiến trình Audit Theo Phase</h2>
             <p className="text-xs text-slate-500">
-              Chạy từng phase hoặc tự động P1–P7. PO: <strong>{session.session.po_number || 'N/A'}</strong> • Contract:{' '}
+              Chạy từng phase hoặc tự động toàn bộ quy trình. PO: <strong>{session.session.po_number || 'N/A'}</strong> • Contract:{' '}
               <strong>{session.session.contract_no || 'N/A'}</strong>
             </p>
           </div>
@@ -1836,7 +1821,7 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
               </button>
             </div>
 
-            {selectedPhase !== 4 && (
+            {selectedPhase !== 6 && (
               <label
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700"
                 title="Ngưỡng độ giống Fuzzy (%) áp dụng cho phase này"
@@ -1871,7 +1856,7 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
               )}
               {runningAllPhase !== null
                 ? `Đang chạy P${runningAllPhase}...`
-                : `Chạy toàn bộ P1–P${activePhaseNums[activePhaseNums.length - 1] ?? 7} → Báo cáo`}
+                : `Chạy toàn bộ P1–P${activePhaseNums[activePhaseNums.length - 1] ?? 1} → Báo cáo`}
             </button>
 
             <button

@@ -136,6 +136,31 @@ def _get_session_detail(session_id: str) -> dict[str, Any]:
             ).fetchall()
         ]
     partner_id = str((session.get("source_of_truth") or {}).get("partner_id") or "sam")
+    expected_phase_nums = get_partner_active_phase_nums(partner_id)
+    if [phase.get("phase_num") for phase in phases] != expected_phase_nums:
+        with get_connection() as conn:
+            conn.execute(
+                "DELETE FROM phase_results WHERE session_id = ?", (session_id,)
+            )
+            conn.execute(
+                """
+                UPDATE audit_sessions
+                SET current_phase = 1, status = 'IN_PROGRESS', updated_at = ?
+                WHERE id = ?
+                """,
+                (utc_now_iso(), session_id),
+            )
+        _init_phases_for_session(session_id, partner_id)
+        session["current_phase"] = 1
+        session["status"] = "IN_PROGRESS"
+        with get_connection() as conn:
+            phases = [
+                dict_from_row(r)
+                for r in conn.execute(
+                    "SELECT * FROM phase_results WHERE session_id = ? ORDER BY phase_num",
+                    (session_id,),
+                ).fetchall()
+            ]
     return {
         "session": session,
         "partner_id": partner_id,

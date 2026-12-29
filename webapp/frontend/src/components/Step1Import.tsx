@@ -648,7 +648,7 @@ export function Step1Import({ selectedPartner, session, onSessionLoaded, onProce
               onClick={onProceedToAudit}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-dof-crimson text-white text-sm font-semibold hover:bg-dof-crimson-dark"
             >
-              Sang Bước 2: Chạy P1 → P2 → P3 → P4 → P5 → P6 → P7
+              Sang Bước 2: Chạy Audit từng Phase
               <ArrowRight className="w-4 h-4" />
             </button>
           </div>

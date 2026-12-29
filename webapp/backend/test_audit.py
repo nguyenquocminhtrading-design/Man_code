@@ -85,15 +85,15 @@ def test_phase_four_uses_shelf_life_instead_of_bbd() -> None:
         },
     }
 
-    checks, _ = run_phase(4, docs_by_type, {})
+    checks, _ = run_phase(6, docs_by_type, {})
     checks_by_id = {check["id"]: check for check in checks}
 
-    assert checks_by_id["4.1"]["status"] == "PASS"
-    assert checks_by_id["4.1"]["giá_trị_A"] == "MFG=2026-12-12"
-    assert checks_by_id["4.1"]["giá_trị_B"] == "MFG=2026-12-12"
-    assert checks_by_id["4.1"]["source_file_2"] == "Shelf life.xlsx"
-    assert checks_by_id["4.2"]["status"] == "PASS"
-    assert checks_by_id["4.2"]["source_file_2"] == "Shelf life.xlsx"
+    assert checks_by_id["6.1"]["status"] == "PASS"
+    assert checks_by_id["6.1"]["giá_trị_A"] == "MFG=2026-12-12"
+    assert checks_by_id["6.1"]["giá_trị_B"] == "MFG=2026-12-12"
+    assert checks_by_id["6.1"]["source_file_2"] == "Shelf life.xlsx"
+    assert checks_by_id["6.2"]["status"] == "PASS"
+    assert checks_by_id["6.2"]["source_file_2"] == "Shelf life.xlsx"
 
 
 def test_commercial_invoice_uses_labelled_date_number_container_and_seal() -> None:
@@ -333,16 +333,8 @@ def test_full_active_phase_flow_on_sample_docs() -> None:
         data = res.json()
         sid = data["session"]["id"]
         assert len(data["documents"]) == 9
-        assert [phase["num"] for phase in data["phase_definitions"]] == [
-            1,
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-        ]
-        assert [phase["phase_num"] for phase in data["phases"]] == [1, 2, 3, 4, 5, 6, 7]
+        assert [phase["num"] for phase in data["phase_definitions"]] == list(range(1, 11))
+        assert [phase["phase_num"] for phase in data["phases"]] == list(range(1, 11))
 
         docs = {doc["filename"]: doc for doc in data["documents"]}
         excel = next(doc for name, doc in docs.items() if name.endswith(".xls"))
@@ -411,7 +403,7 @@ def test_full_active_phase_flow_on_sample_docs() -> None:
         assert bad.status_code == 400
         assert client.post(f"/api/sessions/{sid}/phases/4/run").status_code == 400
 
-        for p in [1, 2, 3, 4, 5, 6, 7]:
+        for p in list(range(1, 11)):
             r_run = client.post(f"/api/sessions/{sid}/phases/{p}/run")
             assert r_run.status_code == 200, f"Phase {p} run failed: {r_run.text}"
             phase_obj = next(x for x in r_run.json()["phases"] if x["phase_num"] == p)
@@ -429,9 +421,18 @@ def test_full_active_phase_flow_on_sample_docs() -> None:
                 assert "source_file_1" in chk
                 assert "source_file_2" in chk
             if p == 1:
-                assert phase_obj["checks"][0]["status"] == "PASS"
-                assert "Thiếu: contract_word" not in phase_obj["checks"][0]["giá_trị_B"]
-                assert phase_obj["checks"][2]["status"] == "PASS"
+                checks = {chk["id"]: chk for chk in phase_obj["checks"]}
+                assert checks["1.1"]["status"] == "PASS"
+                assert "Thiếu: contract_word" not in checks["1.1"]["giá_trị_B"]
+                assert checks["1.3"]["status"] == "PASS"
+                assert checks["1.4"]["status"] == "PASS"
+                assert checks["1.4"]["giá_trị_A"] == "IPO26102600008"
+                assert checks["1.4"]["giá_trị_B"] == "IPO26102600008"
+                assert checks["1.4"]["source_file_1"] == "Report50001v10.docx"
+                assert (
+                    checks["1.4"]["source_file_2"]
+                    == "IPO26102600008-Dan On Foods Corporation - My Phuoc 3 Branch.pdf"
+                )
             if p == 2:
                 amount_check = next(
                     chk for chk in phase_obj["checks"] if chk["id"] == "2.4"
@@ -442,67 +443,78 @@ def test_full_active_phase_flow_on_sample_docs() -> None:
                     chk for chk in phase_obj["checks"] if chk["id"] == "2.5"
                 )
                 assert date_check["status"] == "PASS"
-                assert date_check["source_file_1"] == "Docs IPO26102600008.pdf"
-                assert date_check["source_file_2"].endswith(".xls")
+                assert date_check["source_file_1"].endswith(".xls")
+                assert date_check["source_file_2"] == "Docs IPO26102600008.pdf"
             if p == 3:
-                route_checks = [
-                    chk for chk in phase_obj["checks"] if chk["id"] != "3.4"
-                ]
-                assert all(
-                    chk["source_file_1"] == "Report50001v10.docx"
-                    for chk in route_checks
-                )
-                ipo_check = next(
-                    chk for chk in phase_obj["checks"] if chk["id"] == "3.4"
-                )
-                assert ipo_check["status"] == "PASS"
-                assert ipo_check["giá_trị_A"] == "IPO26102600008"
-                assert ipo_check["giá_trị_B"] == "IPO26102600008"
-                assert ipo_check["source_file_1"].endswith(".xls")
+                checks = {chk["id"]: chk for chk in phase_obj["checks"]}
+                assert list(checks) == ["3.1"]
+                assert checks["3.1"]["source_file_1"] == "Docs IPO26102600008.pdf"
                 assert (
-                    ipo_check["source_file_2"]
-                    == "IPO26102600008-Dan On Foods Corporation - My Phuoc 3 Branch.pdf"
+                    checks["3.1"]["source_file_2"]
+                    == "VNDANONFO0_CNSAMSCLUB_SGN5649983_C.pdf"
                 )
+                assert checks["3.1"]["status"] == "PASS"
             if p == 4:
                 checks = {chk["id"]: chk for chk in phase_obj["checks"]}
-                assert checks["4.1"]["status"] == "PASS"
-                assert checks["4.1"]["source_file_1"] == "Report50001v10.docx"
-                assert checks["4.1"]["source_file_2"] == "Shelf life.xlsx"
-                assert "2026-12-12" in checks["4.1"]["giá_trị_A"]
-                assert "2027-12-11" not in str(checks["4.1"])
-                assert "BBD" not in str(checks["4.1"])
-                assert checks["4.2"]["status"] == "PASS"
-                assert checks["4.2"]["source_file_2"] == "Shelf life.xlsx"
-                assert "Qty=3276" in checks["4.2"]["giá_trị_A"]
+                assert list(checks) == ["4.1", "4.2", "4.3"]
+                assert checks["4.1"]["source_file_1"].endswith(".xls")
+                assert (
+                    checks["4.1"]["source_file_2"]
+                    == "VNDANONFO0_CNSAMSCLUB_SGN5649983_C.pdf"
+                )
+                assert checks["4.3"]["status"] == "PASS"
+                assert "G.W." in checks["4.3"]["giá_trị_A"]
             if p == 5:
                 checks = {chk["id"]: chk for chk in phase_obj["checks"]}
                 assert list(checks) == ["5.1", "5.2"]
-                assert (
-                    checks["5.1"]["source_file_1"]
-                    == "IPO26102600008-Dan On Foods Corporation - My Phuoc 3 Branch.pdf"
-                )
+                assert checks["5.1"]["source_file_1"].endswith(".xls")
                 assert checks["5.1"]["source_file_2"] == "EX2612-98 PHYTO SAM.pdf"
-                assert (
-                    checks["5.1"]["giá_trị_A"] == "Member Mark's Roasted Mix nut 1.1kg"
-                )
-                assert checks["5.1"]["status"] == "FAIL"
                 assert checks["5.2"]["source_file_1"].endswith(".xls")
                 assert checks["5.2"]["source_file_2"] == "EX2612-98 PHYTO SAM.pdf"
                 assert checks["5.2"]["status"] == "PASS"
             if p == 6:
                 checks = {chk["id"]: chk for chk in phase_obj["checks"]}
-                assert list(checks) == ["6.1"]
-                assert checks["6.1"]["source_file_1"] == "CO EX2612-98 MP3 RCEP.pdf"
-                assert (
-                    checks["6.1"]["source_file_2"]
-                    == "VNDANONFO0_CNSAMSCLUB_SGN5649983_C.pdf"
-                )
+                assert checks["6.1"]["status"] == "PASS"
+                assert checks["6.1"]["source_file_1"] == "Report50001v10.docx"
+                assert checks["6.1"]["source_file_2"] == "Shelf life.xlsx"
+                assert "2026-12-12" in checks["6.1"]["giá_trị_A"]
+                assert "2027-12-11" not in str(checks["6.1"])
+                assert "BBD" not in str(checks["6.1"])
+                assert checks["6.2"]["status"] == "PASS"
+                assert checks["6.2"]["source_file_2"] == "Shelf life.xlsx"
+                assert "Qty=3276" in checks["6.2"]["giá_trị_A"]
             if p == 7:
                 checks = {chk["id"]: chk for chk in phase_obj["checks"]}
-                assert list(checks) == ["7.1", "7.2"]
-                assert checks["7.1"]["source_file_1"] == "CO EX2612-98 MP3 RCEP.pdf"
+                assert list(checks) == ["7.1"]
+                assert checks["7.1"]["source_file_1"] == "Report50001v10.docx"
                 assert checks["7.1"]["source_file_2"].endswith(".xls")
-                assert checks["7.2"]["status"] in {"PASS", "FAIL", "THIẾU"}
+                assert checks["7.1"]["status"] == "PASS"
+            if p == 8:
+                checks = {chk["id"]: chk for chk in phase_obj["checks"]}
+                assert list(checks) == ["8.1"]
+                assert (
+                    checks["8.1"]["source_file_1"]
+                    == "IPO26102600008-Dan On Foods Corporation - My Phuoc 3 Branch.pdf"
+                )
+                assert checks["8.1"]["source_file_2"] == "EX2612-98 PHYTO SAM.pdf"
+                assert (
+                    checks["8.1"]["giá_trị_A"] == "Member Mark's Roasted Mix nut 1.1kg"
+                )
+                assert checks["8.1"]["status"] == "FAIL"
+            if p == 9:
+                checks = {chk["id"]: chk for chk in phase_obj["checks"]}
+                assert list(checks) == ["9.1"]
+                assert checks["9.1"]["source_file_1"] == "CO EX2612-98 MP3 RCEP.pdf"
+                assert (
+                    checks["9.1"]["source_file_2"]
+                    == "VNDANONFO0_CNSAMSCLUB_SGN5649983_C.pdf"
+                )
+            if p == 10:
+                checks = {chk["id"]: chk for chk in phase_obj["checks"]}
+                assert list(checks) == ["10.1", "10.2"]
+                assert checks["10.1"]["source_file_1"] == "CO EX2612-98 MP3 RCEP.pdf"
+                assert checks["10.1"]["source_file_2"].endswith(".xls")
+                assert checks["10.2"]["status"] in {"PASS", "FAIL", "THIẾU"}
 
             r_conf = client.post(f"/api/sessions/{sid}/phases/{p}/confirm")
             assert r_conf.status_code == 200
@@ -609,16 +621,19 @@ def test_sam_phase_four_compares_total_net_and_gross_weights() -> None:
             ),
         }
 
-    checks, _ = run_phase(4, build_docs(29400), {"partner_id": "sam"})
+    checks, _ = run_phase(6, build_docs(29400), {"partner_id": "sam"})
     by_id = {check["id"]: check for check in checks}
-    assert by_id["4.2"]["status"] == "PASS"
-    assert by_id["4.3"]["status"] == "FAIL"
-    assert "G.W.=29400" in by_id["4.3"]["giá_trị_A"]
-    assert "28812" in by_id["4.3"]["giá_trị_B"]
+    assert by_id["6.2"]["status"] == "PASS"
 
-    matching_checks, _ = run_phase(4, build_docs(28812), {"partner_id": "sam"})
+    weight_checks, _ = run_phase(7, build_docs(29400), {"partner_id": "sam"})
+    weight_by_id = {check["id"]: check for check in weight_checks}
+    assert weight_by_id["7.1"]["status"] == "FAIL"
+    assert "G.W.=29400" in weight_by_id["7.1"]["giá_trị_A"]
+    assert "28812" in weight_by_id["7.1"]["giá_trị_B"]
+
+    matching_checks, _ = run_phase(7, build_docs(28812), {"partner_id": "sam"})
     matching_by_id = {check["id"]: check for check in matching_checks}
-    assert matching_by_id["4.3"]["status"] == "PASS"
+    assert matching_by_id["7.1"]["status"] == "PASS"
 
 
 def test_pdf_weight_columns_sum_multiple_rows_and_ignore_measurement() -> None:
@@ -750,14 +765,14 @@ def test_bbd_multiple_rows_are_summed_and_match_report_quantity(tmp_path) -> Non
         "documents": [{"filename": "BBD.xlsx", "extracted": data}],
     }
     checks, _ = run_phase(
-        4,
+        6,
         {"doc_report": report_doc, "co_lot_list": bbd_doc},
         {"partner_id": "sam"},
     )
     checks_by_id = {check["id"]: check for check in checks}
-    assert checks_by_id["4.2"]["status"] == "PASS"
-    assert "Qty=2352" in checks_by_id["4.2"]["giá_trị_A"]
-    assert "Qty=2352" in checks_by_id["4.2"]["giá_trị_B"]
+    assert checks_by_id["6.2"]["status"] == "PASS"
+    assert "Qty=2352" in checks_by_id["6.2"]["giá_trị_A"]
+    assert "Qty=2352" in checks_by_id["6.2"]["giá_trị_B"]
 
 
 def test_excel_pack_invoice_sums_cartons_rows_and_accepts_cartons_header(
@@ -925,15 +940,15 @@ def test_phase_three_uses_fifty_percent_fuzzy_threshold_and_override() -> None:
             "extracted": {"po_no": "IPO1"},
         },
     }
-    checks_default, _ = run_phase(3, docs_by_type, {})
-    chk_3_3 = next(c for c in checks_default if c["id"] == "3.3")
-    assert chk_3_3["status"] == "PASS"
-    assert "≥50%" in chk_3_3["hành_động"]
+    checks_default, _ = run_phase(5, docs_by_type, {})
+    chk_5_1 = next(c for c in checks_default if c["id"] == "5.1")
+    assert chk_5_1["status"] == "PASS"
+    assert "≥50%" in chk_5_1["hành_động"]
 
-    checks_strict, _ = run_phase(3, docs_by_type, {}, fuzzy_threshold=95.0)
-    chk_3_3_strict = next(c for c in checks_strict if c["id"] == "3.3")
-    assert chk_3_3_strict["status"] == "FAIL"
-    assert "< 95%" in chk_3_3_strict["hành_động"]
+    checks_strict, _ = run_phase(5, docs_by_type, {}, fuzzy_threshold=95.0)
+    chk_5_1_strict = next(c for c in checks_strict if c["id"] == "5.1")
+    assert chk_5_1_strict["status"] == "FAIL"
+    assert "< 95%" in chk_5_1_strict["hành_động"]
 
 
 def test_phase_four_supports_single_file_report_or_shelf_life() -> None:
@@ -950,8 +965,8 @@ def test_phase_four_supports_single_file_report_or_shelf_life() -> None:
             "extracted": {"manufacture_date": "2026-12-12", "quantity_cases": 3276},
         },
     }
-    checks_rep, _ = run_phase(4, report_only, {})
-    assert {c["id"]: c["status"] for c in checks_rep} == {"4.1": "PASS", "4.2": "PASS"}
+    checks_rep, _ = run_phase(6, report_only, {})
+    assert {c["id"]: c["status"] for c in checks_rep} == {"6.1": "PASS", "6.2": "PASS"}
     assert "Chế độ 1 file (Report)" in checks_rep[0]["bằng_chứng"]
 
     shelf_only = {
@@ -970,10 +985,10 @@ def test_phase_four_supports_single_file_report_or_shelf_life() -> None:
             ],
         },
     }
-    checks_shelf, _ = run_phase(4, shelf_only, {})
+    checks_shelf, _ = run_phase(6, shelf_only, {})
     assert {c["id"]: c["status"] for c in checks_shelf} == {
-        "4.1": "PASS",
-        "4.2": "PASS",
+        "6.1": "PASS",
+        "6.2": "PASS",
     }
     assert "Chế độ 1 file (Shelf Life)" in checks_shelf[0]["bằng_chứng"]
 
@@ -1240,7 +1255,7 @@ def test_missing_ipo_bol_invoice_still_allows_all_partners() -> None:
             assert doc_types[key]["required"] == "false", (partner["id"], key)
 
     for partner_id, phases in (
-        ("sam", [1, 2, 3, 4, 5, 6, 7]),
+        ("sam", list(range(1, 11))),
         ("dollarama", [1, 2, 3, 4, 5, 6]),
         ("dan_d_food", [1, 2, 3, 4, 5]),
         ("loblaw", [1, 2, 3, 4]),
@@ -1311,7 +1326,7 @@ def test_final_report_pass_rate_excludes_missing_and_na_checks() -> None:
 def test_missing_co_and_phyto_flags_only_and_allows_all_phases() -> None:
     client = TestClient(app)
     expected_missing_checks = {
-        "sam": {"5.1", "5.2", "6.1", "7.1", "7.2"},
+        "sam": {"5.1", "5.2", "8.1", "9.1", "10.1", "10.2"},
         "dollarama": {"6.1", "6.2"},
         "dan_d_food": {"5.1", "5.2"},
         "loblaw": set(),

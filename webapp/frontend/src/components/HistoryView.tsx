@@ -34,7 +34,7 @@ export function HistoryView({ onOpenSession }: HistoryViewProps) {
     <div className="max-w-5xl mx-auto p-6 space-y-4">
       <div className="bg-white rounded-xl border border-dof-border p-5 shadow-sm">
         <h1 className="text-lg font-bold text-dof-navy">Lịch sử Phiên Audit Chứng Từ</h1>
-        <p className="text-xs text-slate-500 mt-0.5">Tra cứu và mở lại các phiên kiểm tra P1 → P2 → P3 → P4 → P5 → P6 → P7 đã lưu trong SQLite.</p>
+        <p className="text-xs text-slate-500 mt-0.5">Tra cứu và mở lại các phiên kiểm tra theo tiến trình Phase đã lưu trong SQLite.</p>
       </div>
 
       {loading ? (
