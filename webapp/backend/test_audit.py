@@ -13,6 +13,8 @@ from fastapi.testclient import TestClient
 
 from audit_engine import (
     _check_container_seal,
+    _check_date_exact,
+    _check_exact,
     _check_fuzzy,
     _check_group,
     _check_weight_totals,
@@ -22,6 +24,7 @@ from parsers import (
     docx_parser,
     guess_doc_type,
     ocr,
+    parse_document,
     parse_excel_document,
     pdf_parser,
 )
@@ -136,7 +139,7 @@ def test_ocr_retries_at_350_dpi_when_first_pass_is_low_quality(monkeypatch) -> N
 
     monkeypatch.setattr(ocr, "_configure_tesseract", lambda: "eng")
 
-    def fake_ocr_pass(image, dpi: int, language: str) -> tuple[str, float]:
+    def fake_ocr_pass(image, dpi: int, language: str, psm: int = 6) -> tuple[str, float]:
         attempts.append(dpi)
         return results.pop(0)
 
@@ -341,7 +344,7 @@ def test_full_active_phase_flow_on_sample_docs() -> None:
 
         docs = {doc["filename"]: doc for doc in data["documents"]}
         excel = next(doc for name, doc in docs.items() if name.endswith(".xls"))
-        assert excel["extracted"]["total_amount"] == 253562.40000000002
+        assert excel["extracted"]["total_amount"] == 253562.4
         assert excel["extracted"]["invoice_date"] == "2026-12-14"
         assert (
             docs["CO EX2612-98 MP3 RCEP.pdf"]["extracted"]["gross_weight_kg"]
@@ -502,7 +505,7 @@ def test_full_active_phase_flow_on_sample_docs() -> None:
                 assert checks["7.1"]["status"] == "PASS"
             if p == 8:
                 checks = {chk["id"]: chk for chk in phase_obj["checks"]}
-                assert list(checks) == ["8.1", "8.2"]
+                assert list(checks) == ["8.1"]
                 assert (
                     checks["8.1"]["source_file_1"]
                     == "IPO26102600008-Dan On Foods Corporation - My Phuoc 3 Branch.pdf"
@@ -594,7 +597,7 @@ def test_report_docx_nested_table_sums_net_and_gross_totals() -> None:
     assert all(row["gross_weight_kg"] == 14700 for row in data["container_rows"])
 
 
-def test_sam_phase_four_compares_total_net_and_gross_weights() -> None:
+def test_sam_phase_seven_compares_net_weight_only_and_phase_six_has_no_lot_check() -> None:
     base = empty_extracted()
 
     def doc(filename: str, **fields) -> dict:
@@ -606,13 +609,13 @@ def test_sam_phase_four_compares_total_net_and_gross_weights() -> None:
             "documents": [{"filename": filename, "extracted": extracted}],
         }
 
-    def build_docs(report_gross: float) -> dict:
+    def build_docs(report_net: float, report_gross: float) -> dict:
         return {
             "doc_report": doc(
                 "Report50001.docx",
                 manufacture_date="2026-12-18",
                 quantity_cases=2352,
-                net_weight_kg=26577.6,
+                net_weight_kg=report_net,
                 gross_weight_kg=report_gross,
             ),
             "excel_inv_pl": doc(
@@ -633,19 +636,24 @@ def test_sam_phase_four_compares_total_net_and_gross_weights() -> None:
             ),
         }
 
-    checks, _ = run_phase(6, build_docs(29400), {"partner_id": "sam"})
+    checks, _ = run_phase(6, build_docs(26577.6, 29400), {"partner_id": "sam"})
     by_id = {check["id"]: check for check in checks}
+    assert list(by_id) == ["6.1", "6.2", "6.3"]
+    assert "6.4" not in by_id
     assert by_id["6.2"]["status"] == "PASS"
 
-    weight_checks, _ = run_phase(7, build_docs(29400), {"partner_id": "sam"})
+    # 7.1 only compares N.W.; a Report G.W. mismatch must not fail it.
+    weight_checks, _ = run_phase(7, build_docs(26577.6, 29400), {"partner_id": "sam"})
     weight_by_id = {check["id"]: check for check in weight_checks}
-    assert weight_by_id["7.1"]["status"] == "FAIL"
-    assert "G.W.=29400" in weight_by_id["7.1"]["giá_trị_A"]
-    assert "28812" in weight_by_id["7.1"]["giá_trị_B"]
+    assert weight_by_id["7.1"]["status"] == "PASS"
+    assert "N.W." in weight_by_id["7.1"]["giá_trị_A"]
+    assert "G.W." not in weight_by_id["7.1"]["giá_trị_A"]
+    assert "G.W." not in weight_by_id["7.1"]["bằng_chứng"]
 
-    matching_checks, _ = run_phase(7, build_docs(28812), {"partner_id": "sam"})
-    matching_by_id = {check["id"]: check for check in matching_checks}
-    assert matching_by_id["7.1"]["status"] == "PASS"
+    mismatch_checks, _ = run_phase(7, build_docs(26000, 28812), {"partner_id": "sam"})
+    mismatch_by_id = {check["id"]: check for check in mismatch_checks}
+    assert mismatch_by_id["7.1"]["status"] == "FAIL"
+    assert "26577.6" in mismatch_by_id["7.1"]["giá_trị_B"]
 
 
 def test_pdf_weight_columns_sum_multiple_rows_and_ignore_measurement() -> None:
@@ -1697,3 +1705,298 @@ def test_stale_session_resets_when_profile_version_changes() -> None:
     assert refreshed_data["session"]["status"] == "IN_PROGRESS"
     assert len(refreshed_data["phases"]) == 8
     assert all(p["confirmed"] == 0 for p in refreshed_data["phases"])
+
+
+def test_report_docx_reconstructs_split_runs_and_prefers_declared_total(
+    tmp_path,
+) -> None:
+    sample_report = (
+        Path(__file__).resolve().parents[2]
+        / "SAM document"
+        / "EX2612-119 MP3, IPO26110500057 SH"
+        / "Report50001.docx"
+    )
+    if sample_report.is_file():
+        data, status, _ = docx_parser.parse_docx_document(
+            "contract_word", sample_report
+        )
+        assert status == "OK"
+        assert data["contract_no"] == "IPO26110500057"
+        assert data["po_no"] == "IPO26110500057"
+        assert data["invoice_no"] == "EX2612-119/MP3"
+        assert data["invoice_date"] == "2026-12-23"
+        assert data["contract_date"] == "05/NOV/2026"
+        assert data["quantity_cases"] == 2352
+        assert data["net_weight_kg"] == 26577.6
+        assert data["gross_weight_kg"] == 29400
+
+    # Synthetic multi-container report: 2 identical rows (no container column),
+    # split runs in TOTAL cells, and TOTAL intentionally differing from row sum.
+    report = Document()
+    report.add_paragraph("CONTRACT No:IPO26110500046")
+    report.add_paragraph("Date:05/NOV/2026")
+    table = report.add_table(rows=4, cols=4)
+    headers = ["DESCRIPTION", "QUANTITY CASE", "N.W. (KG)", "G.W. (KG)"]
+    for index, header in enumerate(headers):
+        table.cell(0, index).text = header
+    for row_index in (1, 2):
+        values = [
+            "Member's Mark Roasted and Salted Pistachios 1.13kg*10",
+            "1,176.00",
+            "13,288.80",
+            "14,406.00",
+        ]
+        for col_index, value in enumerate(values):
+            table.cell(row_index, col_index).text = value
+    table.cell(3, 0).text = "TOTAL"
+    table.cell(3, 1).text = "2,352.00"
+    table.cell(3, 2).text = "26,600.00"
+    total_gross = table.cell(3, 3)
+    total_gross.text = ""
+    total_gross.paragraphs[0].add_run("28")
+    total_gross.paragraphs[0].add_run(",812.00")
+    report_path = tmp_path / "Report-multi-container.docx"
+    report.save(report_path)
+
+    parsed, parse_status, _ = docx_parser.parse_docx_document(
+        "contract_word", report_path
+    )
+    assert parse_status == "OK"
+    assert parsed["contract_no"] == "IPO26110500046"
+    assert parsed["quantity_cases"] == 2352
+    # Declared TOTAL wins over summing the two identical rows.
+    assert parsed["net_weight_kg"] == 26600
+    # Split runs "28" + ",812.00" must be parsed as 28,812.00 (not 28.0).
+    assert parsed["gross_weight_kg"] == 28812
+    assert any("TOTAL lệch" in warning for warning in parsed["parse_warnings"])
+
+
+def test_excel_prefers_declared_total_row_over_row_sum(tmp_path) -> None:
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.title = "Pack-Inv 1"
+    sheet.append(["No.: EX2612-119/MP3"])
+    sheet.append(["Contract No.:", "IPO 26110500057"])
+    sheet.append(
+        [
+            "No.",
+            "Description of goods",
+            None,
+            None,
+            "Number of cartons",
+            "WEIGHT",
+            None,
+            "Unit Price",
+            "Total Amount",
+        ]
+    )
+    sheet.append(
+        [None, None, None, None, None, "Net.W", "Gross.W", "USD/carton", "USD"]
+    )
+    for _ in range(2):
+        sheet.append(
+            [
+                1,
+                "Member's Mark Roasted and Salted Pistachios 1.13kg*10",
+                None,
+                "10/1.13kg",
+                1176,
+                13288.8,
+                14406,
+                186,
+                218736,
+            ]
+        )
+    # Declared total differs from row sum on gross weight.
+    sheet.append(["Total", None, None, None, 2352, 26577.6, 28900, None, 437472])
+    path = tmp_path / "Contract-total.xlsx"
+    workbook.save(path)
+    data, status, _ = parse_excel_document("excel_inv_pl", path)
+    assert status == "PARSE_PARTIAL"
+    assert data["contract_no"] == "IPO26110500057"
+    assert data["quantity_cases"] == 2352
+    assert data["net_weight_kg"] == 26577.6
+    assert data["gross_weight_kg"] == 28900
+    assert data["total_amount"] == 437472
+    assert any("Dòng TOTAL lệch" in warning for warning in data["parse_warnings"])
+
+
+def test_phyto_noisy_ocr_weights_and_scanned_sample_are_read_correctly() -> None:
+    noisy = (
+        "UNSART X-FANCY MIX NUTS N.WWi 21621.60 KGS, owe .\n"
+        "24732.96 KGS\n"
+        "3276 CARTONS\n"
+        "PO#IPO26103000058\n"
+    )
+    data, status, _ = pdf_parser._parse_document_text(
+        "phyto", noisy, empty_extracted()
+    )
+    assert status == "OK"
+    assert data["net_weight_kg"] == 21621.6
+    assert data["gross_weight_kg"] == 24732.96
+    assert data["quantity_cases"] == 3276
+    assert data["contract_no"] == "IPO26103000058"
+
+    scan_path = (
+        Path(__file__).resolve().parents[2]
+        / "Test"
+        / "EX2612-113 MP3, IPO26103000058 ok"
+        / "Phyto IPO26103000058.pdf"
+    )
+    if not scan_path.is_file():
+        pytest.skip("Scanned phyto sample is not available")
+    scanned, scan_status, _ = pdf_parser.parse_pdf_document("phyto", scan_path)
+    if any("Tesseract" in warning or "OCR" in warning and "chưa" in warning for warning in scanned["parse_warnings"]):
+        pytest.skip("Local Tesseract OCR is not available")
+    assert scan_status == "OK"
+    assert scanned["net_weight_kg"] == 21621.6
+    assert scanned["gross_weight_kg"] == 24732.96
+
+
+def test_bol_package_column_extracts_quantity_without_unit_word() -> None:
+    words = [
+        (134.8, 328.6, 162.9, 338.0, "NUMBER", 0, 0, 0),
+        (164.7, 328.6, 178.4, 338.0, "AND", 0, 0, 1),
+        (180.2, 328.6, 195.6, 338.0, "KIND", 0, 0, 2),
+        (197.4, 328.6, 206.4, 338.0, "OF", 0, 0, 3),
+        (208.2, 328.6, 243.9, 338.0, "PACKAGES", 0, 0, 4),
+        (247.6, 328.6, 291.9, 338.0, "DESCRIPTION", 0, 0, 5),
+        (293.7, 328.6, 302.7, 338.0, "OF", 0, 0, 6),
+        (304.5, 328.6, 328.6, 338.0, "GOODS", 0, 0, 7),
+        (411.1, 328.6, 434.5, 338.0, "GROSS", 0, 0, 8),
+        (436.3, 328.6, 462.5, 338.0, "WEIGHT", 0, 0, 9),
+        (139.7, 363.0, 164.3, 371.0, "2,352", 0, 0, 10),
+        (252.8, 363.0, 272.6, 371.0, "2352", 0, 0, 11),
+    ]
+    data = empty_extracted()
+    pdf_parser._extract_package_quantity_from_pdf_words(words, data)
+    assert data["quantity_cases"] == 2352
+
+    # Text fallback must not override an already detected quantity.
+    pdf_parser._parse_bol(
+        "NUMBER AND KIND OF PACKAGES\n2,352\nPORT OF DISCHARGE: SHANGHAI\n",
+        data,
+    )
+    assert data["quantity_cases"] == 2352
+
+
+def test_date_formats_and_ipo_spacing_are_accepted() -> None:
+    date_check = _check_date_exact("t-date", "05/NOV/2026", "11/05/2026", "test")
+    assert date_check["status"] == "PASS"
+    assert date_check["giá_trị_A"].endswith("2026-11-05")
+    assert date_check["giá_trị_B"].endswith("2026-11-05")
+    assert _check_date_exact("t-date-2", "05/NOV/2026", "05/11/2026", "test")["status"] == "PASS"
+    assert _check_date_exact("t-date-3", "05/NOV/2026", "12/05/2026", "test")["status"] == "FAIL"
+
+    exact_check = _check_exact("t-ipo", "IPO 26110500046", "IPO26110500046", "test")
+    assert exact_check["status"] == "PASS"
+
+
+def test_ex2612_119_audit_flow_fixes_contract_no_dates_weights_and_bol_qty() -> None:
+    folder = (
+        Path(__file__).resolve().parents[2]
+        / "SAM document"
+        / "EX2612-119 MP3, IPO26110500057 SH"
+    )
+    if not folder.is_dir():
+        pytest.skip("EX2612-119 sample is not available")
+    documents = []
+    for file_path in sorted(folder.iterdir()):
+        if not file_path.is_file():
+            continue
+        doc_type = guess_doc_type(file_path.name, "sam")
+        extracted, parse_status, _ = parse_document(doc_type, file_path)
+        documents.append(
+            {
+                "filename": file_path.name,
+                "doc_type": doc_type,
+                "parse_status": parse_status,
+                "extracted": extracted,
+            }
+        )
+    merged = main_mod._merge_documents_by_type(documents)
+    report = merged["contract_word"]["extracted"]
+    assert report["contract_no"] == "IPO26110500057"
+    assert report["invoice_no"] == "EX2612-119/MP3"
+    assert merged["bol"]["extracted"]["quantity_cases"] == 2352
+
+    def phase_checks(phase_num: int) -> dict[str, dict]:
+        checks, _ = run_phase(phase_num, merged, {"partner_id": "sam"})
+        return {check["id"]: check for check in checks}
+
+    p1 = phase_checks(1)
+    assert p1["1.4"]["status"] == "PASS"
+    assert p1["1.6"]["status"] == "PASS"
+
+    p2 = phase_checks(2)
+    assert p2["2.4"]["status"] == "PASS"
+    assert "G.W." not in p2["2.4"]["giá_trị_A"]
+    assert p2["2.6"]["status"] == "PASS"
+
+    p4 = phase_checks(4)
+    assert p4["4.5"]["status"] == "PASS"
+    assert "Qty=2352" in p4["4.5"]["giá_trị_A"]
+    assert "Qty=2352" in p4["4.5"]["giá_trị_B"]
+
+    p6 = phase_checks(6)
+    assert list(p6) == ["6.1", "6.2", "6.3"]
+
+    p7 = phase_checks(7)
+    assert p7["7.1"]["status"] == "PASS"
+    assert "G.W." not in p7["7.1"]["giá_trị_A"]
+    assert "G.W." not in p7["7.1"]["bằng_chứng"]
+    assert p7["7.2"]["status"] == "PASS"
+
+    p8 = phase_checks(8)
+    assert list(p8) == ["8.1"]
+
+
+def test_ocr_boxes_endpoint_returns_cached_normalized_boxes(monkeypatch) -> None:
+    calls: list[int] = []
+
+    def fake_ocr_boxes(image, dpi=350, psm=4, source_dpi=None):
+        calls.append(dpi)
+        return {
+            "width": image.width,
+            "height": image.height,
+            "lines": [
+                {
+                    "text": "2,352",
+                    "words": [
+                        {
+                            "text": "2,352",
+                            "x0": 0.1,
+                            "y0": 0.2,
+                            "x1": 0.2,
+                            "y1": 0.25,
+                        }
+                    ],
+                }
+            ],
+        }
+
+    monkeypatch.setattr(main_mod, "ocr_image_boxes", fake_ocr_boxes)
+    main_mod._OCR_BOX_CACHE.clear()
+    with TestClient(app) as client:
+        loaded = client.post("/api/sessions/load-sample")
+        assert loaded.status_code == 200
+        data = loaded.json()
+        sid = data["session"]["id"]
+        pdf = next(doc for doc in data["documents"] if doc["filename"].endswith(".pdf"))
+        first = client.get(
+            f"/api/sessions/{sid}/documents/{pdf['id']}/ocr-boxes?page=1"
+        )
+        assert first.status_code == 200, first.text
+        body = first.json()
+        assert body["page"] == 1
+        assert body["page_count"] >= 1
+        assert body["lines"][0]["words"][0]["text"] == "2,352"
+        second = client.get(
+            f"/api/sessions/{sid}/documents/{pdf['id']}/ocr-boxes?page=1"
+        )
+        assert second.status_code == 200
+        assert len(calls) == 1  # cached after first OCR pass
+        invalid = client.get(
+            f"/api/sessions/{sid}/documents/{pdf['id']}/ocr-boxes?page=999"
+        )
+        assert invalid.status_code == 404

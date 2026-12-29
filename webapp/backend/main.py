@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+import pymupdf
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
@@ -33,6 +34,7 @@ from audit_engine import (
 from database import DATA_DIR, dict_from_row, get_connection, init_db
 from parsers import DOC_TYPES, guess_doc_type, parse_document
 from parsers.excel_parser import read_excel_preview
+from parsers.ocr import OCRUnavailableError, ocr_image_boxes
 from partner_profiles import (
     PARTNER_PROFILES,
     get_partner_active_phase_nums,
@@ -657,6 +659,79 @@ def preview_document(session_id: str, document_id: int, page: int = 1) -> Respon
         status_code=415,
         detail="Định dạng này được dựng trực tiếp trong ứng dụng; dùng API xem bảng tính hoặc tải file gốc.",
     )
+
+
+_OCR_BOX_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+
+
+def _ocr_page_boxes(file_path: Path, page: int) -> dict[str, Any]:
+    cache_key = (str(file_path), int(file_path.stat().st_mtime_ns), page)
+    cached = _OCR_BOX_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    suffix = file_path.suffix.lower()
+    if suffix == ".pdf":
+        with pymupdf.open(str(file_path)) as doc:
+            page_count = len(doc)
+            if page < 1 or page > page_count:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Trang OCR {page} không tồn tại (file có {page_count} trang).",
+                )
+            pdf_page = doc[page - 1]
+            pixmap = pdf_page.get_pixmap(
+                matrix=pymupdf.Matrix(350 / 72, 350 / 72), alpha=False
+            )
+            image = Image.frombytes(
+                "RGB", (pixmap.width, pixmap.height), pixmap.samples
+            )
+            result = ocr_image_boxes(image, dpi=350, psm=4, source_dpi=350)
+            result["page"] = page
+            result["page_count"] = page_count
+    elif suffix in {".png", ".jpg", ".jpeg", ".tif", ".tiff"}:
+        with Image.open(file_path) as source_image:
+            page_count = int(getattr(source_image, "n_frames", 1) or 1)
+            if page < 1 or page > page_count:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Trang OCR {page} không tồn tại (file có {page_count} trang).",
+                )
+            if page_count > 1:
+                source_image.seek(page - 1)
+            frame = source_image.convert("RGB")
+            try:
+                source_dpi = float(source_image.info.get("dpi", (300, 300))[0] or 300)
+            except (TypeError, ValueError, IndexError):
+                source_dpi = 300.0
+            result = ocr_image_boxes(frame, dpi=350, psm=4, source_dpi=source_dpi)
+            result["page"] = page
+            result["page_count"] = page_count
+    else:
+        raise HTTPException(
+            status_code=415,
+            detail="Chỉ hỗ trợ OCR boxes cho PDF hoặc file ảnh.",
+        )
+    if len(_OCR_BOX_CACHE) >= 32:
+        _OCR_BOX_CACHE.clear()
+    _OCR_BOX_CACHE[cache_key] = result
+    return result
+
+
+@app.get("/api/sessions/{session_id}/documents/{document_id}/ocr-boxes")
+def document_ocr_boxes(
+    session_id: str, document_id: int, page: int = 1
+) -> dict[str, Any]:
+    _document, file_path = _get_document_path(session_id, document_id)
+    try:
+        return _ocr_page_boxes(file_path, page)
+    except HTTPException:
+        raise
+    except OCRUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=422, detail=f"Không OCR được trang {page}: {exc}"
+        ) from exc
 
 
 @app.get("/api/sessions/{session_id}/documents/{document_id}/sheets")

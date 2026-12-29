@@ -7,6 +7,7 @@ from typing import Any
 
 CONTAINER_RE = re.compile(r"^[A-Z]{4}\d{7}$")
 SEAL_RE = re.compile(r"^[A-Z0-9][A-Z0-9-]{4,19}$")
+_IPO_REF_RE = re.compile(r"\bIPO\s*(\d{8,})\b", re.I)
 
 SEAL_STOPWORDS = {
     "MARKS",
@@ -53,6 +54,14 @@ SEAL_STOPWORDS = {
 
 def is_container_number(token: Any) -> bool:
     return bool(CONTAINER_RE.fullmatch(str(token or "").strip().upper()))
+
+
+def normalize_doc_ref(value: Any) -> str:
+    """Normalize document references such as 'IPO 26110500046' to 'IPO26110500046'."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    return _IPO_REF_RE.sub(lambda match: f"IPO{match.group(1)}", text)
 
 
 def normalize_seal(token: Any) -> str:

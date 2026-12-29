@@ -10,7 +10,7 @@ from typing import Any
 import openpyxl
 import xlrd
 
-from .common_fields import add_container_seal_pair, add_lot_row
+from .common_fields import add_container_seal_pair, add_lot_row, normalize_doc_ref
 from .models import empty_extracted
 
 
@@ -619,8 +619,9 @@ def parse_excel_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str
                         i > 0 and "Contract No" in str(row[i - 1] or "") and cs
                     ):
                         if "DATE" not in cs.upper():
-                            data["contract_no"] = cs
-                            data["po_no"] = cs
+                            contract_value = normalize_doc_ref(cs)
+                            data["contract_no"] = contract_value
+                            data["po_no"] = contract_value
                     m_dt = re.search(r"DATE:\s*(.+)", cs, re.I)
                     if m_dt:
                         data["contract_date"] = m_dt.group(1).strip()
@@ -796,22 +797,23 @@ def parse_excel_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str
                             f"Dòng TOTAL lệch tổng các dòng hàng ({label}): "
                             f"TOTAL={declared}, tổng dòng={round(row_sum, 2)}."
                         )
-            if quantity_sum > 0:
-                data["quantity_cases"] = quantity_sum
-            elif "quantity" in total_row_values:
-                data["quantity_cases"] = total_row_values["quantity"]
-            if total_sum > 0:
-                data["total_amount"] = total_sum
-            elif "total" in total_row_values:
-                data["total_amount"] = total_row_values["total"]
-            if net_sum > 0:
-                data["net_weight_kg"] = net_sum
-            elif "net" in total_row_values:
-                data["net_weight_kg"] = total_row_values["net"]
-            if gross_sum > 0:
-                data["gross_weight_kg"] = gross_sum
-            elif "gross" in total_row_values:
-                data["gross_weight_kg"] = total_row_values["gross"]
+            # Multi-container workbooks: trust declared TOTAL row over line sums.
+            if total_row_values.get("quantity", 0) > 0:
+                data["quantity_cases"] = round(float(total_row_values["quantity"]), 2)
+            elif quantity_sum > 0:
+                data["quantity_cases"] = round(quantity_sum, 2)
+            if total_row_values.get("total", 0) > 0:
+                data["total_amount"] = round(float(total_row_values["total"]), 2)
+            elif total_sum > 0:
+                data["total_amount"] = round(total_sum, 2)
+            if total_row_values.get("net", 0) > 0:
+                data["net_weight_kg"] = round(float(total_row_values["net"]), 2)
+            elif net_sum > 0:
+                data["net_weight_kg"] = round(net_sum, 2)
+            if total_row_values.get("gross", 0) > 0:
+                data["gross_weight_kg"] = round(float(total_row_values["gross"]), 2)
+            elif gross_sum > 0:
+                data["gross_weight_kg"] = round(gross_sum, 2)
             if product_names and not data["commodity_name"]:
                 data["commodity_name"] = "; ".join(product_names)
 
@@ -971,6 +973,11 @@ def parse_excel_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str
 
     if "LOT CODE LIST" in sheets and doc_type == "co_lot_list":
         _parse_lot_code_list(sheets["LOT CODE LIST"], data)
+
+    if data["contract_no"]:
+        data["contract_no"] = normalize_doc_ref(data["contract_no"])
+    if data["po_no"]:
+        data["po_no"] = normalize_doc_ref(data["po_no"])
 
     expected_fields = {
         "excel_inv_pl": (

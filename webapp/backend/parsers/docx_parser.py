@@ -15,8 +15,8 @@ from .common_fields import (
     add_container_row,
     add_container_seal_pair,
     is_valid_seal,
+    normalize_doc_ref,
     normalize_seal,
-    sum_container_row_field,
     warn_if_total_mismatch,
 )
 from .models import empty_extracted
@@ -101,12 +101,29 @@ def _parse_number_text(value: Any) -> float | None:
 
 
 def _cell_own_text(cell: Any) -> str:
-    chunks = [
-        str(text).strip()
-        for text in cell.xpath("./w:p//w:t/text()")
-        if str(text).strip()
-    ]
-    return " ".join(" ".join(chunks).split())
+    """Join cell runs without inserting artificial spaces between runs."""
+    paragraphs: list[str] = []
+    for paragraph in cell.xpath("./w:p"):
+        text = "".join(
+            str(chunk) for chunk in paragraph.xpath(".//w:t/text()")
+        )
+        text = " ".join(text.replace("\xa0", " ").split())
+        if text:
+            paragraphs.append(text)
+    return " ".join(paragraphs)
+
+
+def _docx_paragraph_lines(document: Any) -> list[str]:
+    """Reconstruct paragraphs with contiguous runs (fixes numbers split across runs)."""
+    lines: list[str] = []
+    for paragraph in document.element.xpath("//w:p"):
+        text = "".join(
+            str(chunk) for chunk in paragraph.xpath(".//w:t/text()")
+        )
+        text = " ".join(text.replace("\xa0", " ").split())
+        if text:
+            lines.append(text)
+    return lines
 
 
 def _docx_table_rows(document: Any) -> list[list[list[str]]]:
@@ -129,12 +146,18 @@ def _parse_number_from_row(row: list[str], col: int | None) -> float | None:
 
 
 def _parse_packing_list_tables(document: Any, data: dict[str, Any]) -> None:
-    declared_qty: float | None = None
-    declared_net: float | None = None
-    declared_gross: float | None = None
     found_table = False
 
     for rows in _docx_table_rows(document):
+        declared_qty: float | None = None
+        declared_net: float | None = None
+        declared_gross: float | None = None
+        row_qty_sum = 0.0
+        row_net_sum = 0.0
+        row_gross_sum = 0.0
+        has_row_qty = False
+        has_row_net = False
+        has_row_gross = False
         header_index: int | None = None
         columns: dict[str, int | None] = {}
         for index, row in enumerate(rows):
@@ -213,10 +236,22 @@ def _parse_packing_list_tables(document: Any, data: dict[str, Any]) -> None:
             net = _parse_number_from_row(row, columns["net"])
             gross = _parse_number_from_row(row, columns["gross"])
             if re.search(r"\bTOTAL\b|\bTỔNG\s*CỘNG\b", joined_upper):
-                declared_qty = qty
-                declared_net = net
-                declared_gross = gross
+                if qty is not None:
+                    declared_qty = qty
+                if net is not None:
+                    declared_net = net
+                if gross is not None:
+                    declared_gross = gross
                 continue
+            if qty is not None and qty > 0:
+                row_qty_sum += qty
+                has_row_qty = True
+            if net is not None and net > 0:
+                row_net_sum += net
+                has_row_net = True
+            if gross is not None and gross > 0:
+                row_gross_sum += gross
+                has_row_gross = True
 
             container_text = (
                 row[columns["container"]]
@@ -266,41 +301,53 @@ def _parse_packing_list_tables(document: Any, data: dict[str, Any]) -> None:
             if description and not data["commodity_name"]:
                 data["commodity_name"] = description
 
+        computed_qty = round(row_qty_sum, 2) if has_row_qty else None
+        computed_net = round(row_net_sum, 2) if has_row_net else None
+        computed_gross = round(row_gross_sum, 2) if has_row_gross else None
+        warn_if_total_mismatch(data, "Quantity", declared_qty, computed_qty)
+        warn_if_total_mismatch(data, "N.W.", declared_net, computed_net)
+        warn_if_total_mismatch(data, "G.W.", declared_gross, computed_gross)
+
+        def _declared_or_computed(
+            declared: float | None, computed: float | None
+        ) -> float | None:
+            # Multi-container tables: trust the declared TOTAL row over row sums.
+            if declared is not None and declared > 0:
+                return round(declared, 2)
+            return computed
+
+        total_qty = _declared_or_computed(declared_qty, computed_qty)
+        total_net = _declared_or_computed(declared_net, computed_net)
+        total_gross = _declared_or_computed(declared_gross, computed_gross)
+        if total_qty is not None:
+            data["quantity_cases"] = total_qty
+        if total_net is not None:
+            data["net_weight_kg"] = total_net
+        if total_gross is not None:
+            data["gross_weight_kg"] = total_gross
+
     if not found_table:
         return
-
-    computed_qty = sum_container_row_field(data, "quantity_cases")
-    computed_net = sum_container_row_field(data, "net_weight_kg")
-    computed_gross = sum_container_row_field(data, "gross_weight_kg")
-    warn_if_total_mismatch(data, "Quantity", declared_qty, computed_qty)
-    warn_if_total_mismatch(data, "N.W.", declared_net, computed_net)
-    warn_if_total_mismatch(data, "G.W.", declared_gross, computed_gross)
-    if computed_qty is not None:
-        data["quantity_cases"] = computed_qty
-    elif declared_qty is not None:
-        data["quantity_cases"] = declared_qty
-    if computed_net is not None:
-        data["net_weight_kg"] = computed_net
-    elif declared_net is not None:
-        data["net_weight_kg"] = declared_net
-    if computed_gross is not None:
-        data["gross_weight_kg"] = computed_gross
-    elif declared_gross is not None:
-        data["gross_weight_kg"] = declared_gross
 
 
 def _parse_contract_fields(text: str, data: dict[str, Any]) -> None:
     """Extract Contract / IPO fields from Word contract documents (e.g. Report50001v10.docx)."""
     if not data["contract_no"]:
-        m_c = re.search(r"CONTRACT\s*No\.?\s*[:\-]?\s*([A-Z0-9\-/]+)", text, re.I)
+        m_c = re.search(
+            r"CONTRACT\s*No\.?\s*[:\-]?\s*(IPO\s*\d{8,}|[A-Z0-9][A-Z0-9\-/]*)",
+            text,
+            re.I,
+        )
+        if not m_c:
+            m_c = re.search(r"\b(IPO\s*\d{8,})\b", text, re.I)
         if m_c:
-            data["contract_no"] = m_c.group(1).strip()
+            data["contract_no"] = normalize_doc_ref(m_c.group(1))
             if not data["po_no"] and data["contract_no"].upper().startswith("IPO"):
                 data["po_no"] = data["contract_no"]
     if not data["po_no"]:
-        m_ipo = re.search(r"\b(IPO\d{8,})\b", text, re.I)
+        m_ipo = re.search(r"\b(IPO\s*\d{8,})\b", text, re.I)
         if m_ipo:
-            data["po_no"] = m_ipo.group(1).strip()
+            data["po_no"] = normalize_doc_ref(m_ipo.group(1))
     if not data["contract_date"]:
         m_dt = re.search(r"Date\s*[:\-]?\s*\n?\s*(\d{1,2}[/-][A-Za-z]{3,9}[/-]\d{2,4}|\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4})", text, re.I)
         if m_dt:
@@ -337,10 +384,6 @@ def _parse_contract_fields(text: str, data: dict[str, Any]) -> None:
             data["port_of_loading"] = data["port_of_loading"] or m_route.group(1).strip()
             data["destination"] = m_route.group(2).strip()
             data["port_of_discharge"] = data["port_of_discharge"] or data["destination"]
-    if not data["gross_weight_kg"]:
-        m_gw = re.search(r"(?:G\.?\s*W\.?|Gross\s*Weight)\s*[:\-]?\s*([\d,]+(?:\.\d+)?)", text, re.I)
-        if m_gw:
-            data["gross_weight_kg"] = _to_float(m_gw.group(1))
     if not data.get("container_seal_pairs"):
         for m_container in re.finditer(
             r"(?:Cont(?:ainer)?\s*No\.?|Cont\s*No)\s*[:\-]?\s*([A-Z]{4}\d{7})",
@@ -541,18 +584,13 @@ def parse_docx_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str,
         data["parse_warnings"].append(f"Lỗi đọc Word: {exc}")
         return data, "PARSE_ERROR", ""
 
-    lines: list[str] = []
-    for p in document.paragraphs:
-        if p.text.strip():
-            lines.append(p.text.strip())
-    for t in document.tables:
-        for row in t.rows:
-            cells = [c.text.strip().replace("\n", " ") for c in row.cells if c.text.strip()]
-            if cells:
-                lines.append(" | ".join(cells))
-
-    text_nodes = [value.strip() for value in document.element.xpath(".//w:t/text()") if value.strip()]
-    full_text = "\n".join(text_nodes or lines)
+    paragraph_lines = _docx_paragraph_lines(document)
+    text_nodes = [
+        value.strip()
+        for value in document.element.xpath(".//w:t/text()")
+        if value.strip()
+    ]
+    full_text = "\n".join(paragraph_lines) if paragraph_lines else "\n".join(text_nodes)
     _parse_contract_fields(full_text, data)
     _parse_commercial_invoice_section(full_text, data)
     _parse_packing_and_container_fields(full_text, data)

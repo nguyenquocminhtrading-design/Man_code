@@ -8,7 +8,7 @@ from typing import Any
 
 from parsers.models import DOC_TYPES
 
-AUDIT_LOGIC_VERSION = "2026-12-blindspots-v2"
+AUDIT_LOGIC_VERSION = "2026-12-29-highlight-parser-fixes"
 
 
 def _doc_meta(
@@ -53,7 +53,7 @@ PARTNER_PROFILES: dict[str, dict[str, Any]] = {
             {
                 "num": 2,
                 "name": "P2: Contract ↔ Invoice / Excel Invoice-PL",
-                "desc": "Shipper, consignee, tên hàng, Qty/N.W./G.W./Price/Total, ngày phát hành",
+                "desc": "Shipper, consignee, tên hàng, Qty/N.W./Price/Total, ngày phát hành",
             },
             {
                 "num": 3,
@@ -79,7 +79,7 @@ PARTNER_PROFILES: dict[str, dict[str, Any]] = {
             {
                 "num": 7,
                 "name": "P7: Report ↔ Contract/Excel",
-                "desc": "Đối chiếu tổng N.W. và G.W. giữa Report và Contract/Excel Invoice-PL",
+                "desc": "Đối chiếu tổng N.W. giữa Report và Contract/Excel Invoice-PL",
             },
             {
                 "num": 8,

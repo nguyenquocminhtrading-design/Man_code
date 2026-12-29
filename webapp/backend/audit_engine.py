@@ -11,6 +11,7 @@ from rapidfuzz import fuzz
 from parsers.common_fields import (
     is_container_number,
     is_valid_seal,
+    normalize_doc_ref,
     normalize_seal,
 )
 from parsers.models import DOC_TYPES
@@ -29,7 +30,7 @@ PHASE_DEFINITIONS: list[dict[str, Any]] = [
     {
         "num": 2,
         "name": "P2: Contract ↔ Invoice / Excel Invoice-PL",
-        "desc": "Shipper, consignee, tên hàng, Qty/N.W./G.W./Price/Total, ngày phát hành",
+        "desc": "Shipper, consignee, tên hàng, Qty/N.W./Price/Total, ngày phát hành",
     },
     {
         "num": 3,
@@ -54,7 +55,7 @@ PHASE_DEFINITIONS: list[dict[str, Any]] = [
     {
         "num": 7,
         "name": "P7: Report ↔ Contract/Excel",
-        "desc": "Đối chiếu tổng N.W. và G.W. giữa Report và Contract/Excel Invoice-PL",
+        "desc": "Đối chiếu tổng N.W. giữa Report và Contract/Excel Invoice-PL",
     },
     {
         "num": 8,
@@ -644,7 +645,7 @@ def _check_exact(
             source_truth,
             risk,
         )
-    ok = a_s.upper() == b_s.upper()
+    ok = normalize_doc_ref(a_s).upper() == normalize_doc_ref(b_s).upper()
     return _make_check(
         cid,
         "PASS" if ok else "FAIL",
@@ -872,9 +873,12 @@ def _check_weight_totals(
     else:
         status = "PASS"
 
+    metric_label = "/".join(
+        dict.fromkeys(metric for metric, _sources in metric_sources)
+    )
     if status == "PASS":
         action = (
-            f"Tất cả tổng N.W./G.W. khớp trong dung sai {WEIGHT_TOLERANCE_KG} kg."
+            f"Tất cả tổng {metric_label} khớp trong dung sai {WEIGHT_TOLERANCE_KG} kg."
         )
         cause = ""
         fix = ""
@@ -885,8 +889,8 @@ def _check_weight_totals(
             + ", ".join(dict.fromkeys(missing_fields))
             + "."
         )
-        cause = "Thiếu nguồn/giá trị tổng N.W./G.W. để đối chiếu."
-        fix = f"Kiểm tra bản gốc và bổ sung tổng N.W./G.W. theo {source_truth}."
+        cause = f"Thiếu nguồn/giá trị tổng {metric_label} để đối chiếu."
+        fix = f"Kiểm tra bản gốc và bổ sung tổng {metric_label} theo {source_truth}."
         similarity = "0%"
     else:
         action = (
@@ -894,7 +898,7 @@ def _check_weight_totals(
             + ", ".join(dict.fromkeys(failed_fields))
             + "; kiểm tra lại số liệu gốc."
         )
-        cause = "Chênh lệch tổng N.W./G.W. vượt dung sai 0.005 kg."
+        cause = f"Chênh lệch tổng {metric_label} vượt dung sai {WEIGHT_TOLERANCE_KG} kg."
         fix = f"Điều chỉnh số liệu theo đúng {source_truth} trước khi phát hành."
         similarity = "0%"
 
@@ -1236,7 +1240,6 @@ def run_phase(
                     [
                         ("Qty", contract.get("quantity_cases")),
                         ("N.W.", contract.get("net_weight_kg")),
-                        ("G.W.", contract.get("gross_weight_kg")),
                         ("Price", contract.get("unit_price")),
                         ("Total", c_amt),
                     ]
@@ -1245,12 +1248,11 @@ def run_phase(
                     [
                         ("Qty", excel_pack.get("quantity_cases")),
                         ("N.W.", excel_pack.get("net_weight_kg")),
-                        ("G.W.", excel_pack.get("gross_weight_kg")),
                         ("Price", excel_pack.get("unit_price")),
                         ("Total", e_amt),
                     ]
                 ),
-                "Contract ↔ Excel Pack-Inv 1 (Quantity, N.W., G.W., Unit Price, Total Amount)",
+                "Contract ↔ Excel Pack-Inv 1 (Quantity, N.W., Unit Price, Total Amount)",
                 "Contract / Excel Invoice-PL",
             )
         )
@@ -1817,29 +1819,12 @@ def run_phase(
                     "Trung bình",
                 )
             )
-            checks.append(
-                _check_group(
-                    "6.4",
-                    [
-                        {
-                            "label": "Lot",
-                            "a": sorted(set(report_src.get("lot_numbers") or [])),
-                            "b": sorted(set(lot_list.get("lot_numbers") or [])),
-                            "mode": "set",
-                        }
-                    ],
-                    "Report ↔ Shelf Life (Lot Number)",
-                    "Report / Shelf Life",
-                    "Trung bình",
-                )
+            check_sources["6.3"] = (
+                report_files,
+                lot_files,
+                "report",
+                "shelf_life",
             )
-            for check_id in ("6.3", "6.4"):
-                check_sources[check_id] = (
-                    report_files,
-                    lot_files,
-                    "report",
-                    "shelf_life",
-                )
 
     elif display_phase == 7:
         report_src, report_files = _resolve_fixed_roles(
@@ -1862,18 +1847,8 @@ def run_phase(
                             ),
                         ],
                     ),
-                    (
-                        "G.W.",
-                        [
-                            ("Report", report_src.get("gross_weight_kg")),
-                            (
-                                "Contract/Excel",
-                                excel_pack.get("gross_weight_kg"),
-                            ),
-                        ],
-                    ),
                 ],
-                "Report ↔ Contract/Excel (Tổng N.W. & G.W.)",
+                "Report ↔ Contract/Excel (Tổng N.W.)",
                 "Report / Contract / Excel",
                 "Cao",
             )
@@ -1942,17 +1917,6 @@ def run_phase(
             )
         )
         check_sources["8.1"] = (po_files, phyto_files, "po", "phyto")
-        checks.append(
-            _check_exact(
-                "8.2",
-                po.get("po_no") or po.get("contract_no"),
-                phyto.get("contract_no") or phyto.get("po_no"),
-                "IPO/PO ↔ Phyto (Số PO / Contract)",
-                "IPO / PO",
-                "Trung bình",
-            )
-        )
-        check_sources["8.2"] = (po_files, phyto_files, "po", "phyto")
 
     elif display_phase == 9:
         co, co_files = _resolve_fixed_roles(docs_by_type, ("co",))
@@ -2130,24 +2094,70 @@ def run_phase(
     return checks, summary
 
 
+_DATE_MONTHS = {
+    "JAN": 1,
+    "FEB": 2,
+    "MAR": 3,
+    "APR": 4,
+    "MAY": 5,
+    "JUN": 6,
+    "JUL": 7,
+    "AUG": 8,
+    "SEP": 9,
+    "OCT": 10,
+    "NOV": 11,
+    "DEC": 12,
+}
+
+
+def _date_candidates(value: Any) -> set[str]:
+    """Return every valid ISO date interpretation (DD/MM and MM/DD) for a value."""
+    text = _norm(value)
+    if not text:
+        return set()
+    candidates: set[str] = set()
+
+    def add(year: int, month: int, day: int) -> None:
+        if 1900 <= year <= 2200 and 1 <= month <= 12 and 1 <= day <= 31:
+            candidates.add(f"{year:04d}-{month:02d}-{day:02d}")
+
+    for match in re.finditer(r"(\d{4})[/-](\d{1,2})[/-](\d{1,2})", text):
+        year, month, day = (int(part) for part in match.groups())
+        add(year, month, day)
+    for match in re.finditer(
+        r"(?<!\d)(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})(?!\d)", text
+    ):
+        first, second, year = (int(part) for part in match.groups())
+        if year < 100:
+            year += 2000
+        add(year, second, first)  # DD/MM/YYYY
+        add(year, first, second)  # MM/DD/YYYY
+    for match in re.finditer(
+        r"(\d{1,2})[\s/-]+([A-Za-z]{3})[A-Za-z]*\.?,?[\s,/-]+(\d{2,4})", text
+    ):
+        month = _DATE_MONTHS.get(match.group(2).upper())
+        year = int(match.group(3))
+        if year < 100:
+            year += 2000
+        if month:
+            add(year, month, int(match.group(1)))
+    for match in re.finditer(
+        r"([A-Za-z]{3})[A-Za-z]*\.?,?\s+(\d{1,2}),?\s+(\d{2,4})", text
+    ):
+        month = _DATE_MONTHS.get(match.group(1).upper())
+        year = int(match.group(3))
+        if year < 100:
+            year += 2000
+        if month:
+            add(year, month, int(match.group(2)))
+    return candidates
+
+
 def _normalize_date_iso(value: Any) -> str:
     text = _norm(value)
     if not text:
         return ""
-    months = {
-        "JAN": 1,
-        "FEB": 2,
-        "MAR": 3,
-        "APR": 4,
-        "MAY": 5,
-        "JUN": 6,
-        "JUL": 7,
-        "AUG": 8,
-        "SEP": 9,
-        "OCT": 10,
-        "NOV": 11,
-        "DEC": 12,
-    }
+    months = _DATE_MONTHS
     match = re.search(r"(\d{4})[/-](\d{1,2})[/-](\d{1,2})", text)
     if match:
         year, month, day = (int(part) for part in match.groups())
@@ -2163,7 +2173,7 @@ def _normalize_date_iso(value: Any) -> str:
         if 1 <= month <= 12 and 1 <= day <= 31:
             return f"{year:04d}-{month:02d}-{day:02d}"
     match = re.search(
-        r"(\d{1,2})[\s/-]+([A-Za-z]{3})[A-Za-z]*\.?[\s,/-]+(\d{2,4})", text
+        r"(\d{1,2})[\s/-]+([A-Za-z]{3})[A-Za-z]*\.?,?[\s,/-]+(\d{2,4})", text
     )
     if match:
         month = months.get(match.group(2).upper())
@@ -2173,7 +2183,9 @@ def _normalize_date_iso(value: Any) -> str:
         day = int(match.group(1))
         if month and 1 <= day <= 31:
             return f"{year:04d}-{month:02d}-{day:02d}"
-    match = re.search(r"([A-Za-z]{3})[A-Za-z]*\.?\s+(\d{1,2}),?\s+(\d{2,4})", text)
+    match = re.search(
+        r"([A-Za-z]{3})[A-Za-z]*\.?,?\s+(\d{1,2}),?\s+(\d{2,4})", text
+    )
     if match:
         month = months.get(match.group(1).upper())
         year = int(match.group(3))
@@ -2232,8 +2244,8 @@ def _check_group(
         raw_b = field.get("b")
 
         if mode == "set":
-            a_val = sorted(set(raw_a or []))
-            b_val = sorted(set(raw_b or []))
+            a_val = sorted({normalize_doc_ref(value) for value in (raw_a or [])})
+            b_val = sorted({normalize_doc_ref(value) for value in (raw_b or [])})
             text_a = ", ".join(a_val)
             text_b = ", ".join(b_val)
             missing = not a_val or not b_val
@@ -2245,18 +2257,18 @@ def _check_group(
                 score = 100.0 if matched else 0.0
         elif mode == "token_set":
             a_val = sorted(
-                set(
-                    token.strip().upper()
+                {
+                    normalize_doc_ref(token.strip().upper())
                     for token in re.split(r"[;,|\n]+", _norm(raw_a))
                     if token.strip()
-                )
+                }
             )
             b_val = sorted(
-                set(
-                    token.strip().upper()
+                {
+                    normalize_doc_ref(token.strip().upper())
                     for token in re.split(r"[;,|\n]+", _norm(raw_b))
                     if token.strip()
-                )
+                }
             )
             text_a = ", ".join(a_val)
             text_b = ", ".join(b_val)
@@ -2291,10 +2303,20 @@ def _check_group(
         elif mode == "date":
             a_iso = _normalize_date_iso(raw_a) or _norm(raw_a)
             b_iso = _normalize_date_iso(raw_b) or _norm(raw_b)
-            text_a = a_iso
-            text_b = b_iso
+            a_candidates = _date_candidates(raw_a)
+            b_candidates = _date_candidates(raw_b)
+            if not a_candidates and a_iso:
+                a_candidates = {a_iso.upper()}
+            if not b_candidates and b_iso:
+                b_candidates = {b_iso.upper()}
+            common = sorted(a_candidates & b_candidates)
             missing = not a_iso or not b_iso
-            matched = not missing and a_iso.upper() == b_iso.upper()
+            if common:
+                text_a = text_b = common[0]
+                matched = True
+            else:
+                text_a, text_b = a_iso, b_iso
+                matched = not missing and a_iso.upper() == b_iso.upper()
             score = 100.0 if matched else 0.0
         elif mode == "fuzzy":
             a_s, b_s = _norm(raw_a), _norm(raw_b)
@@ -2306,7 +2328,10 @@ def _check_group(
             a_s, b_s = _norm(raw_a), _norm(raw_b)
             text_a, text_b = a_s, b_s
             missing = not a_s or not b_s
-            matched = not missing and a_s.upper() == b_s.upper()
+            matched = (
+                not missing
+                and normalize_doc_ref(a_s).upper() == normalize_doc_ref(b_s).upper()
+            )
             score = 100.0 if matched else 0.0
 
         values_a.append(f"{label}={text_a or 'THIẾU'}")

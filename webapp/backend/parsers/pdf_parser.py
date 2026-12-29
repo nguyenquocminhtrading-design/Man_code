@@ -16,11 +16,12 @@ from .common_fields import (
     add_container_seal_pair,
     is_container_number,
     is_valid_seal,
+    normalize_doc_ref,
     normalize_seal,
     sync_container_seal_legacy,
 )
 from .models import empty_extracted
-from .ocr import OCRUnavailableError, ocr_image
+from .ocr import OCRUnavailableError, ocr_image, ocr_image_layout
 
 
 _MONTHS = {
@@ -69,9 +70,9 @@ def _collect_po_tokens(text: str) -> list[str]:
             if cleaned and cleaned not in tokens:
                 tokens.append(cleaned)
     for match in re.finditer(
-        r"\b(4510\d{6}|48866\d{10,}|IPO\d{8,}|310845|303549)\b", text, re.I
+        r"\b(4510\d{6}|48866\d{10,}|IPO\s*\d{8,}|310845|303549)\b", text, re.I
     ):
-        cleaned = _clean_po_number(match.group(1).upper())
+        cleaned = normalize_doc_ref(_clean_po_number(match.group(1).upper()))
         if cleaned and cleaned not in tokens:
             tokens.append(cleaned)
     return tokens
@@ -417,8 +418,8 @@ def _parse_po(text: str, data: dict[str, Any]) -> None:
         re.I,
     )
     if m_po:
-        data["po_no"] = m_po.group(1).strip()
-        data["contract_no"] = data["contract_no"] or m_po.group(1).strip()
+        data["po_no"] = normalize_doc_ref(m_po.group(1).strip())
+        data["contract_no"] = data["contract_no"] or data["po_no"]
     po_tokens = _collect_po_tokens(text)
     explicit_hits = re.findall(r"\b(2609\.\d+|310845|303549)\b", text)
     merged = list(dict.fromkeys([*data["po_numbers"], *po_tokens, *explicit_hits]))
@@ -429,8 +430,14 @@ def _parse_po(text: str, data: dict[str, Any]) -> None:
     elif merged:
         data["po_numbers"] = merged
         data["po_no"] = "; ".join(merged)
+    if data["contract_no"]:
+        data["contract_no"] = normalize_doc_ref(data["contract_no"])
+    if data["po_no"]:
+        data["po_no"] = normalize_doc_ref(data["po_no"])
     m_dt = re.search(
-        r"(?:PO|Order)\s*Date[:\s]+(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})", text, re.I
+        r"(?:PO|Order)\s*Date[:\s]+(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4})",
+        text,
+        re.I,
     )
     if m_dt:
         data["po_date"] = m_dt.group(1).strip()
@@ -526,10 +533,11 @@ def _parse_co(text: str, data: dict[str, Any]) -> None:
     m_inv = re.search(r"(EX\d{4}-\d+(?:/MP\d+)?)", text, re.I)
     if m_inv:
         data["invoice_no"] = m_inv.group(1).strip()
-    m_po = re.search(r"(IPO\d{8,}|4510\d{6}|48866\d{10,}|310845)", text, re.I)
+    m_po = re.search(r"(IPO\s*\d{8,}|4510\d{6}|48866\d{10,}|310845)", text, re.I)
     if m_po:
-        data["contract_no"] = m_po.group(1).strip()
-        data["po_no"] = m_po.group(1).strip()
+        po_value = normalize_doc_ref(m_po.group(1).strip())
+        data["contract_no"] = po_value
+        data["po_no"] = po_value
     m_hs = re.search(r"(?m)^\s*(\d{6})\s*$", text)
     if m_hs:
         data["hs_code"] = m_hs.group(1)
@@ -576,6 +584,71 @@ def _parse_co(text: str, data: dict[str, Any]) -> None:
         data["lot_numbers"] = list(dict.fromkeys(m_lot))
 
 
+def _extract_kgs_value(raw: str) -> float | None:
+    cleaned = re.sub(r"\s+", "", raw)
+    cleaned = cleaned.rstrip(".,;:")
+    match = re.search(r"-?\d[\d,]*(?:\.\d+)?", cleaned)
+    if not match:
+        return None
+    try:
+        return float(match.group(0).replace(",", ""))
+    except ValueError:
+        return None
+
+
+def _collect_phyto_candidates(patterns: list[str], text: str) -> list[float]:
+    values: list[float] = []
+    for pattern in patterns:
+        for match in re.finditer(pattern, text, re.I):
+            value = _extract_kgs_value(match.group(1))
+            if value is not None and value > 0 and value not in values:
+                values.append(value)
+    return values
+
+
+def _weight_label(value: float) -> str:
+    text = f"{value:.2f}".rstrip("0").rstrip(".")
+    return f"{text} KGS"
+
+
+def _parse_phyto_weights(text: str) -> tuple[float | None, float | None]:
+    number = r"([\d][\d,\s]*(?:\.\s?\d+)?)"
+    net_patterns = [
+        rf"N\.?\s*W\.?[^0-9]{{0,15}}?{number}\s*KGS?\b",
+        rf"Net\s*weight\s*[:\s;]*{number}\s*KGS?\b",
+        rf"Net\s*weight\s*[:\-]?\s*{number}",
+    ]
+    gross_patterns = [
+        rf"G\.?\s*W\.?[^0-9]{{0,15}}?{number}\s*KGS?\b",
+        rf"Gross\s*weight\s*[:\s;]*{number}\s*KGS?\b",
+        rf"Gross\s*weight\s*[:\-]?\s*{number}",
+    ]
+    net_candidates = _collect_phyto_candidates(net_patterns, text)
+    gross_candidates = _collect_phyto_candidates(gross_patterns, text)
+    net_value = net_candidates[0] if net_candidates else None
+    gross_value: float | None = None
+    if gross_candidates:
+        if net_value is not None:
+            valid = [value for value in gross_candidates if value >= net_value]
+            gross_value = valid[0] if valid else None
+        else:
+            gross_value = gross_candidates[0]
+    if gross_value is None:
+        # OCR sometimes drops the "G.W." label but keeps "<number> KGS" on its own line.
+        bare_candidates = _collect_phyto_candidates(
+            [rf"(?:^|\n)\s*{number}\s*KGS?\b"], text
+        )
+        if net_value is not None:
+            bare_candidates = [
+                value
+                for value in bare_candidates
+                if abs(value - net_value) > 0.001 and value >= net_value
+            ]
+        if bare_candidates:
+            gross_value = bare_candidates[0]
+    return net_value, gross_value
+
+
 def _parse_phyto(text: str, data: dict[str, Any]) -> None:
     m_exp = re.search(r"DAN ON FOODS[^\n]+", text, re.I)
     if m_exp:
@@ -583,9 +656,9 @@ def _parse_phyto(text: str, data: dict[str, Any]) -> None:
     m_imp = re.search(r"SAM'S\s*\(SHANGHAI\)[^\n]+", text, re.I)
     if m_imp:
         data["buyer_name"] = m_imp.group(0).strip()
-    m_po = re.search(r"(IPO\d{8,}|EX\d{4}-\d+(?:/MP\d)?)", text, re.I)
+    m_po = re.search(r"(IPO\s*\d{8,}|EX\d{4}-\d+(?:/MP\d)?)", text, re.I)
     if m_po:
-        data["contract_no"] = m_po.group(1).strip()
+        data["contract_no"] = normalize_doc_ref(m_po.group(1).strip())
     m_pod = re.search(
         r"(?:Port\s*of\s*discharge|Point\s*of\s*entry)[:\s]*([A-Za-z\s,.-]+?)(?:\n|$)",
         text,
@@ -608,31 +681,21 @@ def _parse_phyto(text: str, data: dict[str, Any]) -> None:
         if qty_value is not None:
             data["quantity_cases"] = qty_value
 
-    item_match = re.search(r"([^\n]+?)\s+N\.?\s*W\.?\s*[:\s;]+", text, re.I)
+    item_match = re.search(r"([^\n]+?)\s+N\.?\s*W\.?", text, re.I)
     if item_match:
-        data["phyto_item_name"] = item_match.group(1).strip(" \t:-")
-        data["commodity_name"] = data["phyto_item_name"]
+        item_name = item_match.group(1).strip(" \t:-;")
+        if item_name:
+            data["phyto_item_name"] = item_name
+            data["commodity_name"] = item_name
 
-    weight_matches = (
-        ("net", r"N\.?\s*W\.?\s*[:\s;]+\s*([\d,]+(?:\.\d+)?)\s*(?:KGS?\b)"),
-        ("gross", r"G\.?\s*W\.?\s*[:\s;]+\s*([\d,]+(?:\.\d+)?)\s*(?:KGS?\b)"),
-    )
-    for kind, pattern in weight_matches:
-        match = re.search(pattern, text, re.I)
-        if not match:
-            continue
-        value = _to_float(match.group(1))
-        if value is None:
-            continue
-        if kind == "net":
-            data["net_weight_kg"] = value
-            data["phyto_net_weight"] = f"{match.group(1)} KGS"
-        else:
-            data["gross_weight_kg"] = value
-            data["phyto_gross_weight"] = f"{match.group(1)} KGS"
-
-    # Poor-quality scans often split weights onto line 2 (fumigation certificate).
-    if data["net_weight_kg"] is None:
+    net_value, gross_value = _parse_phyto_weights(text)
+    if net_value is not None:
+        data["net_weight_kg"] = net_value
+        data["phyto_net_weight"] = _weight_label(net_value)
+    if gross_value is not None:
+        data["gross_weight_kg"] = gross_value
+        data["phyto_gross_weight"] = _weight_label(gross_value)
+    if net_value is None:
         m_net = re.search(
             r"Net\s*weight\s*[:\s;]*\s*([\d,]+(?:\.\d+)?)\s*(?:KGS?)?", text, re.I
         )
@@ -640,8 +703,8 @@ def _parse_phyto(text: str, data: dict[str, Any]) -> None:
             value = _to_float(m_net.group(1))
             if value is not None:
                 data["net_weight_kg"] = value
-                data["phyto_net_weight"] = f"{m_net.group(1)} KGS"
-    if data["gross_weight_kg"] is None:
+                data["phyto_net_weight"] = _weight_label(value)
+    if gross_value is None:
         m_gross = re.search(
             r"Gross\s*weight\s*[:\s;]*\s*([\d,]+(?:\.\d+)?)\s*(?:KGS?)?", text, re.I
         )
@@ -649,7 +712,7 @@ def _parse_phyto(text: str, data: dict[str, Any]) -> None:
             value = _to_float(m_gross.group(1))
             if value is not None:
                 data["gross_weight_kg"] = value
-                data["phyto_gross_weight"] = f"{m_gross.group(1)} KGS"
+                data["phyto_gross_weight"] = _weight_label(value)
 
 
 def _normalize_bol_date(raw: str) -> str:
@@ -987,9 +1050,94 @@ def _extract_weight_totals_from_pdf_words(
                 f"Tổng TOTAL lệch tổng các dòng ({data_field}): "
                 f"TOTAL={round(declared_value, 2)}, tổng dòng={computed}."
             )
-        total = computed if computed is not None else declared_value
+        total = (
+            declared_value
+            if declared_value is not None and declared_value > 0
+            else computed
+        )
         if total is not None:
             data[data_field] = round(float(total), 2)
+
+
+def _extract_package_quantity_from_pdf_words(
+    words: list[tuple[Any, ...]], data: dict[str, Any]
+) -> None:
+    lines = _group_pdf_lines(words)
+    header_index: int | None = None
+    start_x = 0.0
+    end_x = 0.0
+    header_patterns = [
+        ["NUMBER", "AND", "KIND", "OF", "PACKAGES"],
+        ["NUMBER", "AND", "KIND", "OF", "PKGS"],
+        ["NUMBER", "OF", "PACKAGES"],
+        ["NO", "OF", "PACKAGES"],
+        ["NUMBER", "OF", "PKGS"],
+    ]
+    for index, (_line_y, items) in enumerate(lines):
+        tokens = [re.sub(r"[^A-Z0-9]", "", text.upper()) for _x, text in items]
+        matched_start: int | None = None
+        for pattern in header_patterns:
+            for start in range(0, len(tokens) - len(pattern) + 1):
+                if tokens[start : start + len(pattern)] == pattern:
+                    matched_start = start
+                    break
+            if matched_start is not None:
+                break
+        if matched_start is None:
+            continue
+        header_index = index
+        start_x = items[matched_start][0]
+        next_header_x: list[float] = []
+        for item_x, item_text in items:
+            token = re.sub(r"[^A-Z]", "", item_text.upper())
+            if item_x > start_x + 25 and token in {
+                "DESCRIPTION",
+                "GROSS",
+                "MEASUREMENT",
+                "MARKS",
+            }:
+                next_header_x.append(item_x)
+        end_x = (
+            min(next_header_x)
+            if next_header_x
+            else start_x + 160
+        )
+        break
+    if header_index is None:
+        return
+
+    header_y = lines[header_index][0]
+    row_values: list[float] = []
+    total_value: float | None = None
+    for line_y, items in lines[header_index + 1 :]:
+        if line_y - header_y > 180:
+            break
+        line_text = " ".join(text for _x, text in items).upper()
+        is_total = bool(re.search(r"\bTOTAL\b", line_text))
+        candidates = [
+            number
+            for item_x, item_text in items
+            if (start_x - 20) <= item_x <= end_x + 2
+            and (number := _parse_pdf_number(item_text)) is not None
+            and number > 0
+        ]
+        if not candidates:
+            continue
+        if is_total:
+            total_value = candidates[0]
+        else:
+            row_values.append(candidates[0])
+
+    quantity: float | None = None
+    if total_value is not None:
+        quantity = total_value
+    elif row_values:
+        if len(set(row_values)) == 1:
+            quantity = row_values[0]
+        else:
+            quantity = round(sum(row_values), 2)
+    if quantity is not None and quantity > 0:
+        data["quantity_cases"] = round(float(quantity), 2)
 
 
 def _extract_bol_from_pdf_words(path: Path, data: dict[str, Any]) -> None:
@@ -1004,6 +1152,7 @@ def _extract_bol_from_pdf_words(path: Path, data: dict[str, Any]) -> None:
     for words in pages_words:
         _extract_grid_label_fields(words, data)
         _extract_word_container_seal_pairs(words, data)
+        _extract_package_quantity_from_pdf_words(words, data)
     _extract_weight_totals_from_pdf_words(pages_words, data)
     sync_container_seal_legacy(data)
 
@@ -1247,8 +1396,12 @@ def _parse_bol(text: str, data: dict[str, Any], pages: list[str] | None = None) 
         data["pallet_count"] = int(m_pal.group(1))
     m_pkg = re.search(r"\b[A-Z]{4}\d{7}/\s*([\d,]+)", text, re.I)
     if not m_pkg:
-        m_pkg = re.search(r"([\d,]+)\s*(?:CARTONS?|CTNS?|BAGS?|CASES?)\b", text, re.I)
-    if m_pkg:
+        m_pkg = re.search(
+            r"([\d,]+)\s*(?:CARTONS?|CTNS?|CARTON|BAGS?|CASES?|CASE|PACKAGES?|PKGS?)\b",
+            text,
+            re.I,
+        )
+    if m_pkg and not data.get("quantity_cases"):
         data["quantity_cases"] = _to_float(m_pkg.group(1))
     if data["gross_weight_kg"] is None:
         m_gw = re.search(
@@ -1417,6 +1570,10 @@ def _parse_document_text(
         if doc_type == "commercial_invoice":
             _parse_commercial_invoice(text, data)
 
+    for field in ("contract_no", "po_no"):
+        if data.get(field):
+            data[field] = normalize_doc_ref(data[field])
+
     required_fields = {
         "po_customer": ("po_no", "seller_name", "buyer_name"),
         "co": ("invoice_no", "seller_name", "buyer_name"),
@@ -1443,6 +1600,34 @@ def _parse_document_text(
     return data, "OK", text[:2500]
 
 
+def _refine_scanned_phyto(path: Path, data: dict[str, Any]) -> None:
+    """Re-read scanned phyto page 1 at native 350 DPI with layout-aware OCR."""
+    try:
+        with pymupdf.open(path) as doc:
+            if len(doc) == 0:
+                return
+            page = doc[0]
+            pixmap = page.get_pixmap(
+                matrix=pymupdf.Matrix(350 / 72, 350 / 72), alpha=False
+            )
+            image = Image.frombytes(
+                "RGB", (pixmap.width, pixmap.height), pixmap.samples
+            )
+    except Exception:
+        return
+    try:
+        layout_text, _confidence = ocr_image_layout(image, dpi=350, psm=4)
+    except OCRUnavailableError:
+        return
+    net_value, gross_value = _parse_phyto_weights(layout_text)
+    if net_value is not None:
+        data["net_weight_kg"] = net_value
+        data["phyto_net_weight"] = _weight_label(net_value)
+    if gross_value is not None:
+        data["gross_weight_kg"] = gross_value
+        data["phyto_gross_weight"] = _weight_label(gross_value)
+
+
 def parse_pdf_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str, str]:
     data = empty_extracted()
     try:
@@ -1460,7 +1645,10 @@ def parse_pdf_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str, 
             _extract_weight_totals_from_pdf_words(pages_words, data)
         except Exception:
             pass
-    return _parse_document_text(doc_type, text, data, warnings, pages)
+    result = _parse_document_text(doc_type, text, data, warnings, pages)
+    if doc_type == "phyto" and any("OCR trang" in warning for warning in warnings):
+        _refine_scanned_phyto(path, result[0])
+    return result
 
 
 def parse_image_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str, str]:
