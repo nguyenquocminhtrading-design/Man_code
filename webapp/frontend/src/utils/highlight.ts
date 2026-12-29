@@ -388,7 +388,77 @@ export function renderHighlightedHtml(
   return html;
 }
 
+const FIELD_CONTEXT_KEYWORDS: Record<string, string[]> = {
+  quantity_cases: ['QUANTITY', 'QTY', 'CARTON', 'CASE', 'BAG', 'PACK'],
+  net_weight_kg: ['N.W', 'NET WEIGHT', 'NET WT', 'NET'],
+  gross_weight_kg: ['G.W', 'GROSS WEIGHT', 'GROSS WT', 'GROSS'],
+  container_no: ['CONTAINER', 'CNTR', "CON'T", 'CONT NO'],
+  seal_no: ['SEAL'],
+  container_seal_pairs: ['CONTAINER', 'CNTR', 'SEAL'],
+  container_rows: ['CONTAINER', 'CNTR', 'SEAL', 'N.W', 'G.W', 'QUANTITY', 'QTY'],
+  manufacture_date: ['MFG', 'MANUFACTURE', 'PRODUCT DATE', 'NSX'],
+  best_before_date: ['BBD', 'BEST BEFORE', 'EXPIRY'],
+  departure_date: ['ETD', 'DEPARTURE', 'SAILING', 'ONBOARD', 'DEP'],
+  etd: ['ETD', 'DEPARTURE', 'SAILING'],
+  invoice_no: ['INVOICE', 'INV'],
+  invoice_date: ['INVOICE DATE', 'DATE'],
+  contract_no: ['CONTRACT', 'DOC NO'],
+  po_no: ['PO', 'P.O', 'PURCHASE ORDER'],
+  commodity_name: ['DESCRIPTION', 'COMMODITY', 'GOODS', 'NAME OF'],
+  total_amount: ['TOTAL AMOUNT', 'TOTAL VALUE', 'TOTAL', 'AMOUNT'],
+  unit_price: ['UNIT PRICE', 'PRICE', 'USD/CASE', 'USD/CARTON'],
+  port_of_loading: ['PORT OF LOADING', 'PLACE OF RECEIPT'],
+  port_of_discharge: ['PORT OF DISCHARGE', 'DISCHARGE'],
+  destination: ['DESTINATION', 'PLACE OF DELIVERY', 'DISCHARGE'],
+  vessel_name: ['VESSEL', 'OCEAN VESSEL', 'MEANS OF TRANSPORT'],
+  means_of_transport: ['MEANS OF TRANSPORT', 'VESSEL'],
+  phyto_item_name: ['DESCRIPTION', 'NAME OF'],
+  lot_numbers: ['LOT', 'BATCH'],
+  lot_rows: ['LOT', 'BATCH', 'MFG', 'BBD'],
+  buyer_name: ['BUYER', 'CONSIGNEE', 'APPLICANT', 'IMPORTER'],
+  seller_name: ['SELLER', 'SHIPPER', 'EXPORTER', 'BENEFICIARY'],
+};
+
+export function fieldContextKeywords(fieldKey?: string): string[] {
+  if (!fieldKey) return [];
+  return FIELD_CONTEXT_KEYWORDS[fieldKey] ?? [];
+}
+
+export function fieldContextScore(
+  text: string | undefined,
+  fieldKey: string | undefined,
+  preferTotal = false,
+): number {
+  if (!text) return 0;
+  const upper = text.toUpperCase();
+  let score = 0;
+  for (const keyword of fieldContextKeywords(fieldKey)) {
+    if (upper.includes(keyword.toUpperCase())) score += 10;
+  }
+  if (preferTotal && /\bTOTAL\b|\bTONG CONG\b|\bTỔNG CỘNG\b/i.test(text)) {
+    score += 5;
+  }
+  return score;
+}
+
 export function fieldLeafKey(path: string): string {
   const lastSegment = path.split('.').pop() ?? path;
   return lastSegment.replace(/\[\d+\]/g, '');
+}
+
+export function renderRangesHtml(
+  text: string,
+  ranges: Array<[number, number]>,
+  tone: HighlightTone,
+): string {
+  if (!ranges.length) return escapeHtml(text);
+  let html = '';
+  let cursor = 0;
+  for (const [start, end] of ranges) {
+    if (start > cursor) html += escapeHtml(text.slice(cursor, start));
+    html += `<mark style="${markInlineStyle(tone)}">${escapeHtml(text.slice(start, end))}</mark>`;
+    cursor = end;
+  }
+  if (cursor < text.length) html += escapeHtml(text.slice(cursor));
+  return html;
 }

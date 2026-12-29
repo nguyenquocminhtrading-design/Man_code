@@ -37,10 +37,12 @@ Giao diện audit dùng hai khung preview nguồn để người dùng đối ch
 
 ## Hành vi tự động theo loại preview
 
-- **DOCX**: highlight trong toàn bộ tài liệu, bỏ mark cũ khi đổi lựa chọn (không tải lại file), cuộn viewport tới mark đầu tiên.
-- **Excel (`SpreadsheetPreview`)**: so khớp từng ô; tự chuyển đúng sheet và trang (200 dòng/trang) chứa giá trị đầu tiên; cuộn ô được tô vào giữa khung.
-- **PDF có text layer**: quét text các trang để tự chuyển tới trang chứa giá trị; `customTextRenderer` tô các đoạn text khớp; cuộn tới mark đầu tiên.
-- **Ảnh/scan (PNG/JPG/TIFF/PDF không text layer)**: hiển thị thông báo file không có tọa độ OCR nên không tô chính xác trên ảnh; dữ liệu parse ở bảng trên vẫn được tô/đối chiếu.
+- **DOCX**: highlight trong toàn bộ tài liệu, bỏ mark cũ khi đổi lựa chọn (không tải lại file), ưu tiên vị trí khớp ngữ cảnh field (tiêu đề cột/TOTAL) và cuộn viewport tới mark đầu tiên.
+- **Excel (`SpreadsheetPreview`)**: so khớp từng ô; ưu tiên ô khớp ngữ cảnh cột/hàng (ví dụ cột `Gross.W`) và sheet hiện tại; tự chuyển đúng sheet và trang (200 dòng/trang) chứa giá trị; cuộn ô được tô vào giữa khung.
+- **PDF có text layer**: cache text các trang theo file; quét text để tự chuyển tới trang chứa giá trị, ưu tiên trang có ngữ cảnh field; `customTextRenderer` tô cả trường hợp giá trị bị tách nhiều text item bằng cách map range theo item; cuộn tới mark đầu tiên.
+- **PDF không có text layer (scan)**: hiển thị banner thông báo không thể tô chính xác trên PDF scan; dữ liệu parse ở bảng trên vẫn được đối chiếu.
+- **Bấm lại cùng một field**: mỗi lần click đều phát sinh selection mới nên preview tự nhảy lại đúng vùng/trang/sheet dù trước đó người dùng đã cuộn hoặc đổi trang/sheet thủ công.
+- **Ảnh/scan (PNG/JPG/TIFF)**: hiển thị thông báo file không có tọa độ OCR nên không tô chính xác trên ảnh; dữ liệu parse ở bảng trên vẫn được tô/đối chiếu.
 
 ## Phạm vi theo phase
 
