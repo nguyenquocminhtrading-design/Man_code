@@ -997,4 +997,6 @@ def parse_excel_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str
             + ", ".join(missing_fields)
         )
         return data, "PARSE_PARTIAL", "\n".join(preview_lines[:60])
+    if any("Dòng TOTAL lệch" in warning for warning in data.get("parse_warnings", [])):
+        return data, "PARSE_PARTIAL", "\n".join(preview_lines[:60])
     return data, "OK", "\n".join(preview_lines[:60])

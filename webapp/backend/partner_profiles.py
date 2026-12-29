@@ -8,6 +8,8 @@ from typing import Any
 
 from parsers.models import DOC_TYPES
 
+AUDIT_LOGIC_VERSION = "2026-12-blindspots-v2"
+
 
 def _doc_meta(
     key: str, label: str | None = None, required: str | None = None
@@ -330,5 +332,9 @@ def get_partner_profile_version(partner_id: str | None) -> str:
         {"num": p["num"], "name": p["name"], "desc": p["desc"]}
         for p in get_partner_phase_definitions(partner_id)
     ]
-    payload = json.dumps(phases, sort_keys=True, ensure_ascii=False)
+    payload = json.dumps(
+        {"logic": AUDIT_LOGIC_VERSION, "phases": phases},
+        sort_keys=True,
+        ensure_ascii=False,
+    )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:12]

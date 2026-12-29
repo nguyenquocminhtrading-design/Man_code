@@ -44,6 +44,16 @@ def build_final_report(session: dict[str, Any], phases: list[dict[str, Any]]) ->
 
     # THIẾU/NA là cờ cảnh báo thiếu dữ liệu, không kéo điểm cuối xuống.
     pass_rate = round((passed / scoreable * 100.0), 1) if scoreable else 0.0
+    completeness_rate = (
+        round(((total - len(missing) - na) / total) * 100.0, 1) if total else 0.0
+    )
+    unconfirmed_phases = [p["phase_num"] for p in phases if not p.get("confirmed")]
+    if total == 0 or missing or na or unconfirmed_phases:
+        overall_status = "INCOMPLETE"
+    elif failed:
+        overall_status = "REVIEW"
+    else:
+        overall_status = "PASS"
 
     risk_groups: dict[str, list[dict[str, Any]]] = {"Cao": [], "Trung bình": [], "Thấp": []}
     for c in failed + missing:
@@ -62,6 +72,15 @@ def build_final_report(session: dict[str, Any], phases: list[dict[str, Any]]) ->
         "missing_count": len(missing),
         "na_count": na,
         "pass_rate": pass_rate,
+        "completeness_rate": completeness_rate,
+        "overall_status": overall_status,
+        "unconfirmed_phases": unconfirmed_phases,
+        "logic_version": str(
+            (session.get("source_of_truth") or {}).get("profile_version") or ""
+        ),
+        "phase_fuzzy_thresholds": (
+            (session.get("source_of_truth") or {}).get("phase_fuzzy_thresholds") or {}
+        ),
         "risk_groups": risk_groups,
         "rpa_suggestions": RPA_SUGGESTIONS,
         "all_checks": all_checks,
@@ -89,6 +108,14 @@ def export_report_excel(report: dict[str, Any]) -> bytes:
         "THIẾU:",
         report["missing_count"],
     ])
+    ws.append([
+        "Độ đầy đủ dữ liệu:",
+        f"{report.get('completeness_rate', 0)}%",
+        "Trạng thái tổng:",
+        report.get("overall_status", ""),
+        "Logic version:",
+        report.get("logic_version", ""),
+    ])
     ws.append([])
 
     headers = [
@@ -97,7 +124,7 @@ def export_report_excel(report: dict[str, Any]) -> bytes:
     ]
     ws.append(headers)
     for col_idx in range(1, len(headers) + 1):
-        cell = ws.cell(row=5, column=col_idx)
+        cell = ws.cell(row=6, column=col_idx)
         cell.fill = navy_fill
         cell.font = header_font
         cell.alignment = Alignment(horizontal="center")

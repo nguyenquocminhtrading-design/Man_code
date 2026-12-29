@@ -477,6 +477,62 @@ def _parse_packing_and_container_fields(text: str, data: dict[str, Any]) -> None
             add_container_seal_pair(data, container_match.group(1))
 
 
+def _normalize_docx_date(raw: str) -> str:
+    months = {
+        "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
+        "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
+    }
+    match = re.search(r"(\d{1,2})[/-]([A-Za-z]{3,9})[/-](\d{2,4})", raw)
+    if match:
+        month = months.get(match.group(2)[:3].upper())
+        if month:
+            year = int(match.group(3))
+            if year < 100:
+                year += 2000
+            day = int(match.group(1))
+            if 1 <= day <= 31:
+                return f"{year:04d}-{month:02d}-{day:02d}"
+    match = re.search(r"([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{4})", raw)
+    if match:
+        month = months.get(match.group(1)[:3].upper())
+        if month:
+            day = int(match.group(2))
+            if 1 <= day <= 31:
+                return f"{int(match.group(3)):04d}-{month:02d}-{day:02d}"
+    return ""
+
+
+def _parse_etd_and_lots(text: str, text_nodes: list[str], data: dict[str, Any]) -> None:
+    if not data["etd"]:
+        match = re.search(
+            r"ETD(?:\s+date)?\s*[:\-]?\s*(\d{1,2}[/-][A-Za-z]{3,9}[/-]\d{2,4}|[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4})",
+            text,
+            re.I,
+        )
+        if match:
+            etd = _normalize_docx_date(match.group(1))
+            if etd:
+                data["etd"] = etd
+    if not data["lot_numbers"]:
+        nodes = [value.strip() for value in text_nodes if value.strip()]
+        for index in range(0, len(nodes) - 6):
+            seq = nodes[index : index + 6]
+            if not all(re.fullmatch(r"\d{1,4}", value) for value in seq):
+                continue
+            parts = [int(value) for value in seq]
+            try:
+                date(parts[0], parts[1], parts[2])
+                date(parts[3], parts[4], parts[5])
+            except ValueError:
+                continue
+            following = nodes[index + 6] if index + 6 < len(nodes) else ""
+            if re.fullmatch(r"\d{6,12}", following) and not (
+                len(following) == 4 and 1900 <= int(following) <= 2200
+            ):
+                data["lot_numbers"] = [following]
+                break
+
+
 def parse_docx_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str, str]:
     data = empty_extracted()
     try:
@@ -503,6 +559,7 @@ def parse_docx_document(doc_type: str, path: Path) -> tuple[dict[str, Any], str,
     _parse_packing_list_tables(document, data)
     _parse_labeled_dates(full_text, data)
     _parse_date_columns(text_nodes, data)
+    _parse_etd_and_lots(full_text, text_nodes, data)
 
     if doc_type == "contract_word" and (data["contract_no"] or data["total_amount"]):
         return data, "OK", full_text[:2000]

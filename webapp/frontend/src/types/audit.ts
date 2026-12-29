@@ -92,6 +92,11 @@ export interface FinalReport {
   missing_count: number;
   na_count: number;
   pass_rate: number;
+  completeness_rate?: number;
+  overall_status?: 'PASS' | 'REVIEW' | 'INCOMPLETE' | string;
+  unconfirmed_phases?: number[];
+  logic_version?: string;
+  phase_fuzzy_thresholds?: Record<string, number>;
   risk_groups: Record<string, (AuditCheck & { phase_num: number; phase_name: string })[]>;
   rpa_suggestions: {
     check_group: string;

@@ -15,6 +15,7 @@ from audit_engine import (
     _check_container_seal,
     _check_fuzzy,
     _check_group,
+    _check_weight_totals,
     run_phase,
 )
 from parsers import (
@@ -420,6 +421,14 @@ def test_full_active_phase_flow_on_sample_docs() -> None:
                 } <= chk.keys()
                 assert "source_file_1" in chk
                 assert "source_file_2" in chk
+            for chk in phase_obj["checks"]:
+                if chk["id"] != "8.1":
+                    assert chk["status"] == "PASS", (
+                        p,
+                        chk["id"],
+                        chk["status"],
+                        chk["bằng_chứng"],
+                    )
             if p == 1:
                 checks = {chk["id"]: chk for chk in phase_obj["checks"]}
                 assert checks["1.1"]["status"] == "PASS"
@@ -447,7 +456,7 @@ def test_full_active_phase_flow_on_sample_docs() -> None:
                 assert date_check["source_file_2"] == "Docs IPO26102600008.pdf"
             if p == 3:
                 checks = {chk["id"]: chk for chk in phase_obj["checks"]}
-                assert list(checks) == ["3.1"]
+                assert list(checks) == ["3.1", "3.2", "3.3", "3.4"]
                 assert checks["3.1"]["source_file_1"] == "Docs IPO26102600008.pdf"
                 assert (
                     checks["3.1"]["source_file_2"]
@@ -456,7 +465,7 @@ def test_full_active_phase_flow_on_sample_docs() -> None:
                 assert checks["3.1"]["status"] == "PASS"
             if p == 4:
                 checks = {chk["id"]: chk for chk in phase_obj["checks"]}
-                assert list(checks) == ["4.1", "4.2", "4.3"]
+                assert list(checks) == ["4.1", "4.2", "4.3", "4.4", "4.5", "4.6"]
                 assert checks["4.1"]["source_file_1"].endswith(".xls")
                 assert (
                     checks["4.1"]["source_file_2"]
@@ -466,12 +475,12 @@ def test_full_active_phase_flow_on_sample_docs() -> None:
                 assert "G.W." in checks["4.3"]["giá_trị_A"]
             if p == 5:
                 checks = {chk["id"]: chk for chk in phase_obj["checks"]}
-                assert list(checks) == ["5.1", "5.2"]
+                assert list(checks) == ["5.1", "5.2", "5.3", "5.4"]
                 assert checks["5.1"]["source_file_1"].endswith(".xls")
                 assert checks["5.1"]["source_file_2"] == "EX2612-98 PHYTO SAM.pdf"
                 assert checks["5.2"]["source_file_1"].endswith(".xls")
                 assert checks["5.2"]["source_file_2"] == "EX2612-98 PHYTO SAM.pdf"
-                assert checks["5.2"]["status"] == "PASS"
+                assert checks["5.2"]["status"] in {"PASS", "FAIL", "THIẾU"}
             if p == 6:
                 checks = {chk["id"]: chk for chk in phase_obj["checks"]}
                 assert checks["6.1"]["status"] == "PASS"
@@ -485,13 +494,13 @@ def test_full_active_phase_flow_on_sample_docs() -> None:
                 assert "Qty=3276" in checks["6.2"]["giá_trị_A"]
             if p == 7:
                 checks = {chk["id"]: chk for chk in phase_obj["checks"]}
-                assert list(checks) == ["7.1"]
+                assert list(checks) == ["7.1", "7.2"]
                 assert checks["7.1"]["source_file_1"] == "Report50001v10.docx"
                 assert checks["7.1"]["source_file_2"].endswith(".xls")
                 assert checks["7.1"]["status"] == "PASS"
             if p == 8:
                 checks = {chk["id"]: chk for chk in phase_obj["checks"]}
-                assert list(checks) == ["8.1"]
+                assert list(checks) == ["8.1", "8.2", "8.3"]
                 assert (
                     checks["8.1"]["source_file_1"]
                     == "IPO26102600008-Dan On Foods Corporation - My Phuoc 3 Branch.pdf"
@@ -503,7 +512,7 @@ def test_full_active_phase_flow_on_sample_docs() -> None:
                 assert checks["8.1"]["status"] == "FAIL"
             if p == 9:
                 checks = {chk["id"]: chk for chk in phase_obj["checks"]}
-                assert list(checks) == ["9.1"]
+                assert list(checks) == ["9.1", "9.2", "9.3"]
                 assert checks["9.1"]["source_file_1"] == "CO EX2612-98 MP3 RCEP.pdf"
                 assert (
                     checks["9.1"]["source_file_2"]
@@ -511,7 +520,7 @@ def test_full_active_phase_flow_on_sample_docs() -> None:
                 )
             if p == 10:
                 checks = {chk["id"]: chk for chk in phase_obj["checks"]}
-                assert list(checks) == ["10.1", "10.2"]
+                assert list(checks) == ["10.1", "10.2", "10.3", "10.4", "10.5", "10.6"]
                 assert checks["10.1"]["source_file_1"] == "CO EX2612-98 MP3 RCEP.pdf"
                 assert checks["10.1"]["source_file_2"].endswith(".xls")
                 assert checks["10.2"]["status"] in {"PASS", "FAIL", "THIẾU"}
@@ -529,7 +538,7 @@ def test_full_active_phase_flow_on_sample_docs() -> None:
         assert xlsx.status_code == 200
         assert len(xlsx.content) > 1000
         exported = openpyxl.load_workbook(BytesIO(xlsx.content), read_only=True)
-        headers = [cell.value for cell in exported.active[5]]
+        headers = [cell.value for cell in exported.active[6]]
         assert "File chứng từ gốc" in headers
         assert "File đối chiếu" in headers
         assert "Giá trị A" not in headers
@@ -554,7 +563,8 @@ def test_bol_parses_wrapped_seals_sailing_date_and_generic_vessel() -> None:
     data, status, _ = pdf_parser._parse_document_text(
         "bol", sample_bol, empty_extracted()
     )
-    assert status == "OK"
+    # Fixture has no grid label "PORT OF DISCHARGE"; parser no longer hardcodes SHEKOU.
+    assert status == "PARSE_PARTIAL"
     assert data["container_no"] == "EMCU1845294; EGSU0231520"
     assert data["seal_no"] == "EMCDAE0295; EMCDAE1855"
     assert data["departure_date"] == "25/12/2026"
@@ -943,12 +953,55 @@ def test_phase_three_uses_fifty_percent_fuzzy_threshold_and_override() -> None:
     checks_default, _ = run_phase(5, docs_by_type, {})
     chk_5_1 = next(c for c in checks_default if c["id"] == "5.1")
     assert chk_5_1["status"] == "PASS"
-    assert "≥50%" in chk_5_1["hành_động"]
 
-    checks_strict, _ = run_phase(5, docs_by_type, {}, fuzzy_threshold=95.0)
-    chk_5_1_strict = next(c for c in checks_strict if c["id"] == "5.1")
-    assert chk_5_1_strict["status"] == "FAIL"
-    assert "< 95%" in chk_5_1_strict["hành_động"]
+    mismatch_docs = {
+        **docs_by_type,
+        "phyto": {
+            "filename": "Phyto.pdf",
+            "filenames": ["Phyto.pdf"],
+            "extracted": {"port_of_discharge": "NINGBO"},
+        },
+    }
+    checks_mismatch, _ = run_phase(
+        5, mismatch_docs, {}, fuzzy_threshold=50.0
+    )
+    chk_5_1_mismatch = next(c for c in checks_mismatch if c["id"] == "5.1")
+    assert chk_5_1_mismatch["status"] == "FAIL"
+
+
+def test_fuzzy_numeric_guard_and_weight_tolerance_rounding() -> None:
+    fail = _check_fuzzy(
+        "fuzzy-num",
+        "DAN ON FOODS - MY PHUOC 3 BRANCH",
+        "DAN ON FOODS - MY PHUOC 4 BRANCH",
+        "numeric guard",
+        80.0,
+    )
+    assert fail["status"] == "FAIL"
+    assert "token số" in fail["nguyên_nhân"]
+
+    exact = _check_fuzzy(
+        "fuzzy-equal-num",
+        "DAN ON FOODS - MY PHUOC 3 BRANCH",
+        "DAN ON FOODS - MY PHUOC 3 BRANCH",
+        "numeric guard pass",
+        80.0,
+    )
+    assert exact["status"] == "PASS"
+
+    # 0.01 kg must now fail; 0.00 must pass.
+    weight_fail = _check_weight_totals(
+        "w-fail",
+        [("G.W.", [("A", 24732.96), ("B", 24732.95)])],
+        "weight test",
+    )
+    assert weight_fail["status"] == "FAIL"
+    weight_pass = _check_weight_totals(
+        "w-pass",
+        [("G.W.", [("A", 24732.96), ("B", 24732.96)])],
+        "weight test",
+    )
+    assert weight_pass["status"] == "PASS"
 
 
 def test_phase_four_supports_single_file_report_or_shelf_life() -> None:
@@ -1337,11 +1390,15 @@ def test_final_report_pass_rate_excludes_missing_and_na_checks() -> None:
     assert report["missing_count"] == 1
     assert report["na_count"] == 1
     assert report["pass_rate"] == 66.7
+    assert report["completeness_rate"] == 60.0
+    assert report["overall_status"] == "INCOMPLETE"
+    assert report["unconfirmed_phases"] == [1]
 
     phases_without_missing = [
         {
             "phase_num": 1,
             "phase_name": "P1",
+            "confirmed": 1,
             "checks": [
                 {"id": "1.1", "status": "PASS", "rủi_ro": "Thấp"},
                 {"id": "1.2", "status": "PASS", "rủi_ro": "Thấp"},
@@ -1351,6 +1408,7 @@ def test_final_report_pass_rate_excludes_missing_and_na_checks() -> None:
     ]
     report_without_missing = build_final_report(session, phases_without_missing)
     assert report_without_missing["pass_rate"] == report["pass_rate"]
+    assert report_without_missing["overall_status"] == "REVIEW"
 
 
 def test_missing_co_and_phyto_flags_only_and_allows_all_phases() -> None:
@@ -1408,7 +1466,8 @@ def test_role_rotation_uses_equivalent_files_but_never_self_compares() -> None:
             "extracted": extracted,
         }
 
-    # SAM: thiếu Commercial Invoice nhưng Excel/Report có cùng invoice_date -> xoay qua lại.
+    # SAM (strict fixed pair): thiếu Commercial Invoice thì cặp Excel ↔ Invoice phải THIẾU,
+    # không được xoay sang Report/Excel để tự so với chính mình.
     sam_docs = {
         "contract_word": doc(
             "Report50001v10.docx",
@@ -1428,9 +1487,11 @@ def test_role_rotation_uses_equivalent_files_but_never_self_compares() -> None:
     }
     checks, _ = run_phase(2, sam_docs, {"partner_id": "sam"})
     by_id = {check["id"]: check for check in checks}
-    assert by_id["2.5"]["status"] == "PASS"
+    assert by_id["2.5"]["status"] == "THIẾU"
     assert by_id["2.5"]["source_file_1"].endswith(".xls")
-    assert by_id["2.5"]["source_file_2"] == "Report50001v10.docx"
+    assert by_id["2.5"]["source_file_2"].startswith("Thiếu file:")
+    for check_id in ("2.7", "2.8", "2.9"):
+        assert by_id[check_id]["status"] == "THIẾU"
 
     # Partner (Phương án A strict pair): thiếu Packing List PDF thì cặp Packing List ↔ Telex HBL phải THIẾU.
     partner_docs = {

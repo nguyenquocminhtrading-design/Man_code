@@ -59,6 +59,18 @@ export function Step3Report({ session }: Step3ReportProps) {
         </a>
       </div>
 
+      {report.overall_status === 'INCOMPLETE' && (
+        <div role="alert" className="p-4 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-xs space-y-1">
+          <div className="font-bold">Báo cáo CHƯA ĐẦY ĐỦ — không kết luận PASS toàn bộ.</div>
+          <div>
+            Độ đầy đủ dữ liệu: <strong>{report.completeness_rate ?? 0}%</strong> • Thiếu: <strong>{report.missing_count}</strong>
+            {report.unconfirmed_phases && report.unconfirmed_phases.length > 0
+              ? ` • Phase chưa xác nhận: ${report.unconfirmed_phases.join(', ')}`
+              : ''}
+          </div>
+        </div>
+      )}
+
       {/* KPI Cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <div className="bg-white rounded-xl border border-dof-border p-4">
@@ -66,6 +78,9 @@ export function Step3Report({ session }: Step3ReportProps) {
           <div className="text-2xl font-black text-emerald-600 mt-1">{report.pass_rate}%</div>
           <div className="text-[11px] text-slate-500 mt-0.5">
             {report.passed}/{report.scoreable_total ?? report.total_checks} checks chấm điểm
+          </div>
+          <div className="text-[11px] text-slate-500 mt-0.5">
+            Độ đầy đủ dữ liệu: {report.completeness_rate ?? 0}% • Trạng thái: {report.overall_status ?? '—'}
           </div>
         </div>
         <div className="bg-white rounded-xl border border-dof-border p-4">

@@ -188,6 +188,16 @@ def _normalize_invoice_date(text: str) -> str:
     labelled = re.search(r"(?:Invoice\s*)?Date\s*[:\-]?\s*(.{1,30})", text, re.I)
     candidates = [labelled.group(1) if labelled else text, text]
     for candidate in candidates:
+        iso = re.search(r"(\d{4})[/-](\d{1,2})[/-](\d{1,2})", candidate)
+        if iso:
+            year, month, day = (int(part) for part in iso.groups())
+            if 1 <= month <= 12 and 1 <= day <= 31:
+                return f"{year:04d}-{month:02d}-{day:02d}"
+        dmy = re.search(r"(\d{1,2})[/-](\d{1,2})[/-](\d{4})", candidate)
+        if dmy:
+            day, month, year = (int(part) for part in dmy.groups())
+            if 1 <= month <= 12 and 1 <= day <= 31:
+                return f"{year:04d}-{month:02d}-{day:02d}"
         for pattern_index, pattern in enumerate(patterns):
             match = re.search(pattern, candidate, re.I)
             if not match:
@@ -520,12 +530,18 @@ def _parse_co(text: str, data: dict[str, Any]) -> None:
     if m_po:
         data["contract_no"] = m_po.group(1).strip()
         data["po_no"] = m_po.group(1).strip()
-    m_hs = re.search(r"\b(\d{6,8})\b", text)
-    if m_hs and "200819" in text:
-        data["hs_code"] = "200819"
+    m_hs = re.search(r"(?m)^\s*(\d{6})\s*$", text)
+    if m_hs:
+        data["hs_code"] = m_hs.group(1)
 
     if not data["invoice_date"]:
-        data["invoice_date"] = _normalize_invoice_date(text)
+        m_inv_date = re.search(
+            r"(?m)^\s*DATE\s*:\s*(\d{1,2}/\d{1,2}/\d{4})\s*$", text, re.I
+        )
+        if m_inv_date:
+            data["invoice_date"] = _normalize_invoice_date(m_inv_date.group(1))
+        if not data["invoice_date"]:
+            data["invoice_date"] = _normalize_invoice_date(text)
 
     # Section 4.0 Means of transport and routes
     m_dep = re.search(
@@ -534,25 +550,19 @@ def _parse_co(text: str, data: dict[str, Any]) -> None:
     if m_dep:
         data["departure_date"] = m_dep.group(1).strip()
     m_pod = re.search(
-        r"Port\s*of\s*discharge[:\s]*([A-Za-z\s,.-]+?)(?:\n|Vessel|$)", text, re.I
+        r"Port\s*of\s*discharge[:\s]*([^\n]+)", text, re.I
     )
     if m_pod:
         data["port_of_discharge"] = m_pod.group(1).strip()
-    m_ves = re.search(
-        r"Vessel\s*(?:name|'s\s*name)?[:\s]*([A-Za-z0-9\s\-/]+?)(?:\n|$)", text, re.I
-    )
-    if m_ves:
-        data["vessel_name"] = m_ves.group(1).strip()
+    vessel_val = _extract_label_value(text, r"Vessel'?s?\s+name[^:]*")
+    if vessel_val:
+        data["vessel_name"] = " ".join(vessel_val.split())
 
-    # Fallback search for known vessel/port patterns if labels are split across lines
-    if not data["vessel_name"]:
-        m_v2 = re.search(r"(EVER\s+WORLD[^\n]*)", text, re.I)
-        if m_v2:
-            data["vessel_name"] = m_v2.group(1).strip()
-    if not data["port_of_discharge"]:
-        m_p2 = re.search(r"(SHEKOU\s*,?\s*CHINA|SHEKOU)", text, re.I)
-        if m_p2:
-            data["port_of_discharge"] = m_p2.group(1).strip()
+    m_qty = re.search(r"([\d,]+(?:\.\d+)?)\s*CARTONS?\b", text, re.I)
+    if m_qty:
+        qty_value = _to_float(m_qty.group(1))
+        if qty_value is not None:
+            data["quantity_cases"] = qty_value
 
     m_gw = re.search(r"([\d,]+(?:\.\d+)?)\s*(?:KGS?\b|KILOGRAMS?\b)", text, re.I)
     if m_gw:
@@ -583,8 +593,12 @@ def _parse_phyto(text: str, data: dict[str, Any]) -> None:
     )
     if m_pod:
         data["port_of_discharge"] = m_pod.group(1).strip()
-    elif "SHEKOU" in text.upper():
-        data["port_of_discharge"] = "SHEKOU, CHINA"
+
+    m_qty = re.search(r"([\d,]+(?:\.\d+)?)\s*(?:CARTONS?|CTNS?|PACKAGES?)\b", text, re.I)
+    if m_qty:
+        qty_value = _to_float(m_qty.group(1))
+        if qty_value is not None:
+            data["quantity_cases"] = qty_value
 
     item_match = re.search(r"([^\n]+?)\s+N\.?\s*W\.?\s*:", text, re.I)
     if item_match:
@@ -1148,27 +1162,14 @@ def _parse_bol(text: str, data: dict[str, Any], pages: list[str] | None = None) 
             if dates:
                 chosen = dates[1] if len(dates) >= 2 else dates[0]
                 data["departure_date"] = _normalize_bol_date(chosen)
-    if "HO CHI MINH" in text.upper() or "SAIGON" in text.upper():
-        data["port_of_loading"] = data["port_of_loading"] or "HO CHI MINH CITY"
-    if not data["port_of_discharge"]:
-        if "SHEKOU" in text.upper():
-            data["port_of_discharge"] = "SHEKOU"
-            data["place_of_delivery"] = "SHEKOU"
-            data["destination"] = "SHEKOU"
-        elif "MONTREAL" in text.upper():
-            data["port_of_discharge"] = "MONTREAL, CANADA"
-            data["place_of_delivery"] = "MONTREAL, CANADA"
-            data["destination"] = "MONTREAL, CANADA"
-        elif "VANCOUVER" in text.upper():
-            data["port_of_discharge"] = "VANCOUVER, CANADA"
-            data["place_of_delivery"] = "VANCOUVER, CANADA"
-            data["destination"] = "VANCOUVER, CANADA"
     if not data["vessel_name"]:
-        m_ves_line = re.search(
-            r"\b(YM\s+WIND\s+\w+|MSC\s+ROMA\s+\w+|ONE\s+MILLAU\s+\w+)\b", text, re.I
+        m_ves = re.search(
+            r"VESSEL\s*(?:&|AND)?\s*VOYAGE[^\n]*\n\s*([A-Z][A-Z0-9\s]{2,35}?)\s+\d{1,2}\s+[A-Z]{3}\.?,?\s+\d{4}",
+            text,
+            re.I,
         )
-        if m_ves_line:
-            data["vessel_name"] = " ".join(m_ves_line.group(1).split())
+        if m_ves:
+            data["vessel_name"] = " ".join(m_ves.group(1).split())
     if not data["departure_date"]:
         m_onboard = re.search(
             r"(?:ONBOARD\s*DATE|LADEN\s*ON\s*BOARD)\s*[:\s]*([A-Z]{3}\s+\d{1,2}\s+\d{4}|\d{1,2}\s+[A-Z]{3}\.?,?\s+\d{4})",
@@ -1177,6 +1178,11 @@ def _parse_bol(text: str, data: dict[str, Any], pages: list[str] | None = None) 
         )
         if m_onboard:
             data["departure_date"] = m_onboard.group(1).strip()
+
+    po_tokens = _collect_po_tokens(text)
+    if po_tokens:
+        data["po_numbers"] = list(dict.fromkeys(po_tokens))
+        data["po_no"] = "; ".join(data["po_numbers"])
 
     line_pair_pattern = (
         r"\b([A-Z]{4}\d{7})\s*/[^\n]*\n\s*/?([A-Z0-9][A-Z0-9-]{4,19})\b"
