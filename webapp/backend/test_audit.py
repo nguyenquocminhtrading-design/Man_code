@@ -499,9 +499,10 @@ def test_full_active_phase_flow_on_sample_docs() -> None:
                 )
             if p == 7:
                 checks = {chk["id"]: chk for chk in phase_obj["checks"]}
-                assert list(checks) == ["7.1"]
+                assert list(checks) == ["7.1", "7.2"]
                 assert checks["7.1"]["source_file_1"] == "CO EX2612-98 MP3 RCEP.pdf"
                 assert checks["7.1"]["source_file_2"].endswith(".xls")
+                assert checks["7.2"]["status"] in {"PASS", "FAIL", "THIẾU"}
 
             r_conf = client.post(f"/api/sessions/{sid}/phases/{p}/confirm")
             assert r_conf.status_code == 200
@@ -1310,7 +1311,7 @@ def test_final_report_pass_rate_excludes_missing_and_na_checks() -> None:
 def test_missing_co_and_phyto_flags_only_and_allows_all_phases() -> None:
     client = TestClient(app)
     expected_missing_checks = {
-        "sam": {"5.1", "5.2", "6.1", "7.1"},
+        "sam": {"5.1", "5.2", "6.1", "7.1", "7.2"},
         "dollarama": {"6.1", "6.2"},
         "dan_d_food": {"5.1", "5.2"},
         "loblaw": set(),

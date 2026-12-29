@@ -71,7 +71,11 @@ PARTNER_PROFILES: dict[str, dict[str, Any]] = {
                 "name": "P6: CO ↔ BOL",
                 "desc": "Đối chiếu ngày đi, cảng dỡ và tàu",
             },
-            {"num": 7, "name": "P7: CO ↔ Contract", "desc": "Đối chiếu cảng/lộ trình"},
+            {
+                "num": 7,
+                "name": "P7: CO ↔ Contract",
+                "desc": "Đối chiếu cảng/lộ trình và tổng G.W. giữa CO và Contract workbook",
+            },
         ],
         "default_thresholds": {
             1: 80.0,

@@ -189,6 +189,144 @@ function pickPreviewFile(
   return candidates[0];
 }
 
+const SEMANTIC_FIELD_ALIASES: Record<string, string[]> = {
+  shipper: ['shipper', 'seller_name'],
+  seller_name: ['seller_name', 'shipper'],
+  consignee: ['consignee', 'buyer_name'],
+  buyer_name: ['buyer_name', 'consignee'],
+  departure_date: ['departure_date', 'etd', 'on_board_date'],
+  etd: ['etd', 'departure_date', 'on_board_date'],
+  on_board_date: ['on_board_date', 'departure_date', 'etd'],
+  vessel_name: ['vessel_name', 'means_of_transport'],
+  means_of_transport: ['means_of_transport', 'vessel_name'],
+  port_of_discharge: ['port_of_discharge', 'place_of_delivery', 'destination'],
+  destination: ['destination', 'port_of_discharge', 'place_of_delivery'],
+  place_of_delivery: ['place_of_delivery', 'port_of_discharge', 'destination'],
+  port_of_loading: ['port_of_loading', 'destination'],
+};
+
+function collectScalarValues(value: unknown, output: unknown[]): void {
+  if (value === null || value === undefined || value === '') return;
+  if (typeof value === 'string' || typeof value === 'number') {
+    output.push(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectScalarValues(item, output);
+    return;
+  }
+  if (typeof value === 'object') {
+    for (const item of Object.values(value as Record<string, unknown>)) {
+      collectScalarValues(item, output);
+    }
+  }
+}
+
+function getValueByPath(root: unknown, path: string): unknown {
+  const segments = path
+    .replace(/\[(\d+)\]/g, '.$1')
+    .split('.')
+    .map((segment) => segment.trim())
+    .filter(Boolean);
+  let current: unknown = root;
+  for (const segment of segments) {
+    if (Array.isArray(current)) {
+      const index = Number(segment);
+      if (!Number.isInteger(index)) return undefined;
+      current = current[index];
+    } else if (typeof current === 'object' && current !== null) {
+      current = (current as Record<string, unknown>)[segment];
+    } else {
+      return undefined;
+    }
+    if (current === undefined || current === null) return undefined;
+  }
+  return current;
+}
+
+function collectValuesByKey(
+  value: unknown,
+  keys: Set<string>,
+  output: unknown[],
+): void {
+  if (Array.isArray(value)) {
+    for (const item of value) collectValuesByKey(item, keys, output);
+    return;
+  }
+  if (typeof value !== 'object' || value === null) return;
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    if (keys.has(key)) collectScalarValues(child, output);
+    collectValuesByKey(child, keys, output);
+  }
+}
+
+function getDocumentFieldValues(
+  document: SessionDetail['documents'][number] | undefined,
+  path: string,
+  fieldKey: string,
+): unknown[] {
+  if (!document) return [];
+  const extracted = (document.extracted ?? {}) as Record<string, unknown>;
+  const aliases = new Set(SEMANTIC_FIELD_ALIASES[fieldKey] ?? [fieldKey]);
+  const values: unknown[] = [];
+  const direct = getValueByPath(extracted, path);
+  if (direct !== undefined && direct !== null && direct !== '') {
+    collectScalarValues(direct, values);
+  }
+  if (!path.includes('[')) {
+    for (const alias of aliases) {
+      if (alias in extracted) collectScalarValues(extracted[alias], values);
+    }
+  }
+  if (!values.length) {
+    collectValuesByKey(extracted, aliases, values);
+  }
+  return [
+    ...new Map(
+      values
+        .filter((item) => item !== null && item !== undefined && item !== '')
+        .map((item) => [String(item), item]),
+    ).values(),
+  ];
+}
+
+function pickCounterpartFileForField(
+  candidates: string[],
+  documents: SessionDetail['documents'],
+  field: FieldSelection,
+): string {
+  if (!candidates.length) return '';
+  const targetVariants = buildHighlightVariants(field.value);
+  const clickedText = formatPreviewValue(field.value);
+  let bestName = candidates[0];
+  let bestScore = 0;
+  for (const name of candidates) {
+    const document = documents.find((item) => item.filename === name);
+    if (!document) continue;
+    const values = getDocumentFieldValues(document, field.path, field.key);
+    let score = 0;
+    if (values.length) {
+      score += 5;
+      const valuesText = values.map((item) => formatPreviewValue(item)).join(' | ');
+      if (
+        matchesAnyVariant(valuesText, targetVariants) ||
+        matchesAnyVariant(clickedText, buildHighlightVariants(values))
+      ) {
+        score += 20;
+      } else if (
+        matchesAnyVariant(JSON.stringify(document.extracted ?? {}), targetVariants)
+      ) {
+        score += 10;
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestName = name;
+    }
+  }
+  return bestName;
+}
+
 function scrollHighlightIntoView(mark: HTMLElement, viewport: HTMLElement | null): void {
   if (!viewport) return;
   const markRect = mark.getBoundingClientRect();
@@ -1493,40 +1631,70 @@ export function Step2AuditPhases({ session, onSessionUpdated, onFinishToReport }
   };
   const checkVariantsA = extractHighlightTerms(activeCheck?.giá_trị_A);
   const checkVariantsB = extractHighlightTerms(activeCheck?.giá_trị_B);
+  const checkFilesA = splitSourceFiles(activeCheck?.source_file_1);
+  const checkFilesB = splitSourceFiles(activeCheck?.source_file_2);
+  let desiredFileA = '';
+  let desiredFileB = '';
+  if (selectedField) {
+    if (selectedField.side === 'A') {
+      desiredFileA =
+        selectedField.filename ||
+        checkFilesA[0] ||
+        sourceDocumentsA[0]?.filename ||
+        '';
+      desiredFileB =
+        pickCounterpartFileForField(checkFilesB, session.documents, selectedField) ||
+        pickPreviewFile(checkFilesB, session.documents, checkVariantsB) ||
+        checkFilesB[0] ||
+        sourceDocumentsB[0]?.filename ||
+        '';
+    } else {
+      desiredFileB =
+        selectedField.filename ||
+        checkFilesB[0] ||
+        sourceDocumentsB[0]?.filename ||
+        '';
+      desiredFileA =
+        pickCounterpartFileForField(checkFilesA, session.documents, selectedField) ||
+        pickPreviewFile(checkFilesA, session.documents, checkVariantsA) ||
+        checkFilesA[0] ||
+        sourceDocumentsA[0]?.filename ||
+        '';
+    }
+  } else {
+    desiredFileA =
+      pickPreviewFile(checkFilesA, session.documents, checkVariantsA) ||
+      checkFilesA[0] ||
+      sourceDocumentsA[0]?.filename ||
+      '';
+    desiredFileB =
+      pickPreviewFile(checkFilesB, session.documents, checkVariantsB) ||
+      checkFilesB[0] ||
+      sourceDocumentsB[0]?.filename ||
+      '';
+  }
+  const activeDocA = session.documents.find((document) => document.filename === desiredFileA);
+  const activeDocB = session.documents.find((document) => document.filename === desiredFileB);
+  const counterpartValuesA = selectedField
+    ? getDocumentFieldValues(activeDocA, selectedField.path, selectedField.key)
+    : [];
+  const counterpartValuesB = selectedField
+    ? getDocumentFieldValues(activeDocB, selectedField.path, selectedField.key)
+    : [];
   const highlightVariantsA = selectedField
     ? selectedField.side === 'A'
       ? buildHighlightVariants(selectedField.value)
-      : counterpartVariantsForField(activeCheck?.giá_trị_A, selectedField.key)
+      : counterpartValuesA.length
+        ? buildHighlightVariants(counterpartValuesA)
+        : counterpartVariantsForField(activeCheck?.giá_trị_A, selectedField.key, false)
     : checkVariantsA;
   const highlightVariantsB = selectedField
     ? selectedField.side === 'B'
       ? buildHighlightVariants(selectedField.value)
-      : counterpartVariantsForField(activeCheck?.giá_trị_B, selectedField.key)
+      : counterpartValuesB.length
+        ? buildHighlightVariants(counterpartValuesB)
+        : counterpartVariantsForField(activeCheck?.giá_trị_B, selectedField.key, false)
     : checkVariantsB;
-  const checkFilesA = splitSourceFiles(activeCheck?.source_file_1);
-  const checkFilesB = splitSourceFiles(activeCheck?.source_file_2);
-  const desiredFileA =
-    selectedField?.side === 'A' && selectedField.filename
-      ? selectedField.filename
-      : pickPreviewFile(
-          checkFilesA,
-          session.documents,
-          selectedField?.side === 'B' ? highlightVariantsA : [],
-        ) ||
-        checkFilesA[0] ||
-        sourceDocumentsA[0]?.filename ||
-        '';
-  const desiredFileB =
-    selectedField?.side === 'B' && selectedField.filename
-      ? selectedField.filename
-      : pickPreviewFile(
-          checkFilesB,
-          session.documents,
-          selectedField?.side === 'A' ? highlightVariantsB : [],
-        ) ||
-        checkFilesB[0] ||
-        sourceDocumentsB[0]?.filename ||
-        '';
 
   const handleSelectField = (field: FieldSelection) => {
     const hasFieldLabel = (check: AuditCheck) =>

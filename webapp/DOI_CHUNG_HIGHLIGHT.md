@@ -28,8 +28,10 @@ Giao diện audit dùng hai khung preview nguồn để người dùng đối ch
 
 - Chuẩn hóa khi so khớp (không phân biệt hoa/thường, gộp khoảng trắng):
   - **Số**: `29400` khớp `29,400`, `29,400.00`, `29400.00`, `29400.000`; `26577.6` khớp `26,577.60`.
-  - **Ngày**: `2026-12-18` khớp `18/12/2026`, `18/DEC/2026`, `18 DEC 2026`, `2026/12/18`.
-  - **Danh sách**: chuỗi ngăn bởi `;`, `|`, ` / ` được tách thành từng giá trị con để tô riêng.
+  - **Ngày**: `2026-12-18`, `18/12/2026`, `18 DEC., 2026`, `18 DEC 2026`, `18/DEC/2026`, `DEC 18, 2026` đều được sinh biến thể để match lẫn nhau (ví dụ CO `Departure date: 25/12/2026` ↔ BOL/FCR `SAILING DATE 25 DEC., 2026`).
+- **Cụm địa danh/tên phải match nguyên cụm**: `SHEKOU, CHINA` không bị tách thành `SHEKOU` + `CHINA` để tránh tô loang các ô địa chỉ có chữ `CHINA`; chỉ tách list khi giá trị là danh sách số/mã (ví dụ `4510559492, 4510559493`).
+- **Tên/địa chỉ**: chuẩn hóa apostrophe cong/thẳng (`’` ↔ `'`), gạch nối (`–` ↔ `-`), dấu chấm/gạch dưới trong `MIXED.NUTS` ↔ `MIXED NUTS`; match xuyên dòng/nhiều text item PDF.
+- **Counterpart theo dữ liệu tài liệu**: khi bấm một field đã parse, giá trị counterpart được lấy ưu tiên từ chính tài liệu đối chứng (`document.extracted`) theo alias ngữ nghĩa (`shipper` ↔ `seller_name`, `consignee` ↔ `buyer_name`, `departure_date` ↔ `etd`, `port_of_discharge` ↔ `destination`, `gross_weight_kg`, …) thay vì chỉ đọc chuỗi check. Vì vậy các field không nằm trong check hiện tại như shipper/consignee/gross weight ở P6 hay seller/shipper ở P7 vẫn tô đúng vùng trên tài liệu đối chứng; không fallback sang terms không liên quan của check.
 - Giá trị rất ngắn (dưới 2 ký tự) và chuỗi `THIẾU` không dùng để tô.
 - Với giá trị số, tránh tô nhầm vào số dài hơn (ví dụ `29` không tô vào `299`).
 - Tô **tất cả** lần xuất hiện trong tài liệu, không chỉ lần đầu; xử lý giá trị bị Word tách nhiều run text.

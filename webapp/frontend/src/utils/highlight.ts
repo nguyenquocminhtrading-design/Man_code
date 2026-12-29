@@ -70,6 +70,43 @@ function formatWithThousands(value: number, decimals: number): string {
   return fraction ? `${grouped}.${fraction}` : grouped;
 }
 
+function addDateVariants(
+  year: number,
+  month: number,
+  day: number,
+  add: (term: string) => void,
+): void {
+  if (
+    !Number.isFinite(year) ||
+    !Number.isFinite(month) ||
+    !Number.isFinite(day) ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31
+  ) {
+    return;
+  }
+  const monthName = MONTHS[month - 1];
+  const dd = String(day).padStart(2, '0');
+  const mm = String(month).padStart(2, '0');
+  add(`${dd}/${mm}/${year}`);
+  add(`${day}/${month}/${year}`);
+  add(`${dd}/${monthName}/${year}`);
+  add(`${day} ${monthName} ${year}`);
+  add(`${dd} ${monthName} ${year}`);
+  add(`${day} ${monthName}., ${year}`);
+  add(`${dd} ${monthName}., ${year}`);
+  add(`${day} ${monthName}.,${year}`);
+  add(`${dd} ${monthName}.,${year}`);
+  add(`${day} ${monthName}, ${year}`);
+  add(`${dd} ${monthName}, ${year}`);
+  add(`${monthName} ${day}, ${year}`);
+  add(`${monthName} ${dd}, ${year}`);
+  add(`${year}/${mm}/${dd}`);
+  add(`${year}-${mm}-${dd}`);
+}
+
 function addScalarVariants(value: unknown, add: (term: string) => void): void {
   if (value === null || value === undefined) return;
   if (typeof value === 'number') {
@@ -106,45 +143,31 @@ function addScalarVariants(value: unknown, add: (term: string) => void): void {
 
   const isoDate = raw.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
   if (isoDate) {
-    const year = Number(isoDate[1]);
-    const month = Number(isoDate[2]);
-    const day = Number(isoDate[3]);
-    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-      const monthName = MONTHS[month - 1];
-      const dd = String(day).padStart(2, '0');
-      const mm = String(month).padStart(2, '0');
-      add(`${dd}/${mm}/${year}`);
-      add(`${day}/${month}/${year}`);
-      add(`${dd}/${monthName}/${year}`);
-      add(`${day} ${monthName} ${year}`);
-      add(`${dd} ${monthName} ${year}`);
-      add(`${day} ${monthName}., ${year}`);
-      add(`${dd} ${monthName}., ${year}`);
-      add(`${year}/${mm}/${dd}`);
-    }
+    addDateVariants(Number(isoDate[1]), Number(isoDate[2]), Number(isoDate[3]), add);
   }
 
   const dayFirst = raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
   if (dayFirst) {
-    const day = Number(dayFirst[1]);
-    const month = Number(dayFirst[2]);
-    const year = Number(dayFirst[3]);
-    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-      const dd = String(day).padStart(2, '0');
-      const mm = String(month).padStart(2, '0');
-      add(`${dd}/${mm}/${year}`);
-      add(`${year}-${mm}-${dd}`);
-      add(`${dd}/${MONTHS[month - 1]}/${year}`);
-    }
+    addDateVariants(Number(dayFirst[3]), Number(dayFirst[2]), Number(dayFirst[1]), add);
+  }
+
+  if (/[A-Za-z]/.test(raw) && /[.’'\-–—_]/.test(raw)) {
+    add(raw.replace(/[’']/g, "'"));
+    add(raw.replace(/[–—]/g, '-'));
+    add(raw.replace(/[._-]+/g, ' '));
+    add(raw.replace(/[._-]+/g, ''));
   }
 
   if (raw.includes(', ')) {
-    for (const part of raw.split(/,\s+/)) {
-      const trimmed = part.trim();
-      if (trimmed.length >= 2) addScalarVariants(trimmed, add);
+    const commaParts = raw.split(/,\s+/).map((part) => part.trim()).filter(Boolean);
+    const isNumericList =
+      commaParts.length > 1 &&
+      commaParts.every((part) => /^-?[\d.,]+$/.test(part));
+    if (isNumericList) {
+      for (const part of commaParts) addScalarVariants(part, add);
     }
   }
-  if (/[;|/]/.test(raw) && !isoDate && !dayFirst) {
+  if (/[;|/]/.test(raw) && !isoDate && !dayFirst && !raw.includes(' ')) {
     for (const part of raw.split(/[;|/]+/)) {
       const trimmed = part.trim();
       if (trimmed.length >= 2) add(trimmed);
@@ -182,10 +205,17 @@ export function buildHighlightVariants(value: unknown): string[] {
 }
 
 function splitNumberSafeCommas(text: string): string[] {
-  return text
+  const parts = text
     .split(/,\s+/)
     .map((part) => part.trim())
     .filter(Boolean);
+  if (
+    parts.length > 1 &&
+    parts.every((part) => /^-?[\d.,]+$/.test(part))
+  ) {
+    return parts;
+  }
+  return [text.trim()].filter(Boolean);
 }
 
 export function parseCheckLabelValues(text?: string | null): Record<string, string[]> {
@@ -253,6 +283,7 @@ export function checkTextHasFieldLabel(
 export function counterpartVariantsForField(
   checkText: string | undefined,
   fieldKey: string,
+  fallbackToCheckTerms = true,
 ): string[] {
   if (!checkText) return [];
   const labelValues = parseCheckLabelValues(checkText);
@@ -264,7 +295,7 @@ export function counterpartVariantsForField(
     }
   }
   if (!matchedValues.length) {
-    return extractHighlightTerms(checkText);
+    return fallbackToCheckTerms ? extractHighlightTerms(checkText) : [];
   }
   const terms = new Set<string>();
   for (const value of matchedValues) {

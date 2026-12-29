@@ -1519,6 +1519,29 @@ def run_phase(
                 "co",
                 "excel_packing",
             )
+            checks.append(
+                _check_weight_totals(
+                    "7.2",
+                    [
+                        (
+                            "G.W.",
+                            [
+                                ("CO", co.get("gross_weight_kg")),
+                                ("Contract", excel_pack.get("gross_weight_kg")),
+                            ],
+                        )
+                    ],
+                    "CO mục 12 ↔ Contract workbook (Tổng G.W.)",
+                    "CO / Contract workbook",
+                    "Cao",
+                )
+            )
+            check_sources["7.2"] = (
+                co_files,
+                excel_files,
+                "co",
+                "excel_packing",
+            )
 
     _attach_sources(checks, check_sources)
 
