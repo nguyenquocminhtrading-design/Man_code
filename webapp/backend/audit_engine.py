@@ -1945,16 +1945,6 @@ def run_phase(
         checks.append(
             _check_exact(
                 "8.2",
-                _compose_labeled([("Qty", po.get("quantity_cases"))]),
-                _compose_labeled([("Qty", phyto.get("quantity_cases"))]),
-                "IPO/PO ↔ Phyto (Số lượng / Số kiện)",
-                "IPO / PO",
-                "Trung bình",
-            )
-        )
-        checks.append(
-            _check_exact(
-                "8.3",
                 po.get("po_no") or po.get("contract_no"),
                 phyto.get("contract_no") or phyto.get("po_no"),
                 "IPO/PO ↔ Phyto (Số PO / Contract)",
@@ -1962,8 +1952,7 @@ def run_phase(
                 "Trung bình",
             )
         )
-        for check_id in ("8.2", "8.3"):
-            check_sources[check_id] = (po_files, phyto_files, "po", "phyto")
+        check_sources["8.2"] = (po_files, phyto_files, "po", "phyto")
 
     elif display_phase == 9:
         co, co_files = _resolve_fixed_roles(docs_by_type, ("co",))

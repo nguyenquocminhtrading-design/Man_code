@@ -120,7 +120,7 @@ def ocr_image(image: Image.Image, retry_dpi: bool = True) -> tuple[str, int, flo
     language = _configure_tesseract()
     source = ImageOps.exif_transpose(image).convert("RGB")
     text, confidence = _ocr_pass(_at_dpi(source, 300), 300, language)
-    has_low_confidence = len("".join(text.split())) < 20 or confidence < 40.0
+    has_low_confidence = len("".join(text.split())) < 20 or confidence < 62.0
     if retry_dpi and has_low_confidence:
         retry_text, retry_confidence = _ocr_pass(_at_dpi(source, 350), 350, language)
         if len("".join(retry_text.split())) > len("".join(text.split())) or retry_confidence > confidence:

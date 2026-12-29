@@ -50,7 +50,7 @@ def guess_doc_type(filename: str, partner_id: str = "sam") -> str | None:
         if re.search(r"\b(?:commercial invoice|invoice\w*|inv)\b", normalized):
             return "commercial_invoice"
 
-    if re.search(r"\bphyto\w*", normalized):
+    if re.search(r"phyto\w*", normalized):
         return "phyto"
     if re.search(
         r"\b(?:certificate of origin|c\s*/?\s*o|rcep)\b", normalized

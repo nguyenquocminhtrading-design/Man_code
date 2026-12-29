@@ -116,6 +116,108 @@ def _get_session_or_404(session_id: str) -> dict[str, Any]:
     return dict_from_row(row)  # type: ignore[return-value]
 
 
+_PARSE_QUALITY_RANK = {
+    "OK": 3,
+    "PARSE_PARTIAL": 2,
+    "PARSE_FALLBACK": 1,
+    "PARSE_ERROR": 0,
+}
+
+
+def _parse_quality_rank(status: Any) -> int:
+    return _PARSE_QUALITY_RANK.get(str(status or "").upper(), 0)
+
+
+def _document_quality(doc: dict[str, Any]) -> tuple[int, int]:
+    status_rank = _parse_quality_rank(doc.get("parse_status"))
+    warnings = (doc.get("extracted") or {}).get("parse_warnings") or []
+    is_ocr = any("OCR" in str(warning) for warning in warnings)
+    # Prefer native-text extraction over OCR when both parse successfully.
+    return (status_rank, 0 if is_ocr else 1)
+
+
+def _merge_documents_by_type(documents: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    docs_by_type: dict[str, dict[str, Any]] = {}
+    for doc in documents:
+        doc_type = doc["doc_type"]
+        current = docs_by_type.get(doc_type)
+        if current is None:
+            docs_by_type[doc_type] = {
+                **doc,
+                "filenames": [doc["filename"]],
+                "documents": [doc],
+            }
+            continue
+
+        current_rank = max(
+            (
+                _document_quality(item)
+                for item in current.get("documents", [])
+            ),
+            default=(0, 0),
+        )
+        new_rank = _document_quality(doc)
+        extracted = current.get("extracted", {}).copy()
+        for key, value in doc.get("extracted", {}).items():
+            if value not in (None, "", [], {}):
+                if key in (
+                    "lot_numbers",
+                    "po_numbers",
+                    "container_seal_pairs",
+                    "container_rows",
+                    "lot_rows",
+                ):
+                    existing_items = extracted.get(key, [])
+                    merged_items: list[Any] = []
+                    for item in [*existing_items, *value]:
+                        if item not in merged_items:
+                            merged_items.append(item)
+                    extracted[key] = merged_items
+                elif (
+                    key in ("container_no", "seal_no")
+                    and extracted.get(key)
+                    and value not in str(extracted["container_no" if key == "container_no" else "seal_no"])
+                ):
+                    parts = [
+                        part.strip()
+                        for part in str(extracted[key]).split(";")
+                        if part.strip()
+                    ]
+                    for part in [
+                        part.strip() for part in str(value).split(";") if part.strip()
+                    ]:
+                        if part not in parts:
+                            parts.append(part)
+                    extracted[key] = "; ".join(parts)
+                elif (
+                    key == "po_no"
+                    and extracted.get("po_no")
+                    and value not in str(extracted["po_no"])
+                ):
+                    extracted[key] = f"{extracted['po_no']}; {value}"
+                elif extracted.get(key) in (None, "", [], {}) or new_rank > current_rank:
+                    extracted[key] = value
+        filenames = [*current["filenames"], doc["filename"]]
+        current.update(
+            extracted=extracted,
+            filename="; ".join(filenames),
+            filenames=filenames,
+            documents=[*current["documents"], doc],
+            parse_status=(
+                "OK"
+                if all(
+                    item.get("parse_status") == "OK"
+                    for item in [*current["documents"], doc]
+                )
+                else "PARSE_PARTIAL"
+            ),
+            fallback_used=int(
+                any(item.get("fallback_used") for item in [*current["documents"], doc])
+            ),
+        )
+    return docs_by_type
+
+
 def _get_session_detail(session_id: str) -> dict[str, Any]:
     session = _get_session_or_404(session_id)
     with get_connection() as conn:
@@ -685,76 +787,7 @@ def run_single_phase(
                 detail=f"Vui lòng xác nhận Phase {prev_phase_num} trước khi chạy Phase {phase_num}.",
             )
 
-    docs_by_type: dict[str, dict[str, Any]] = {}
-    for doc in detail["documents"]:
-        doc_type = doc["doc_type"]
-        current = docs_by_type.get(doc_type)
-        if current is None:
-            docs_by_type[doc_type] = {
-                **doc,
-                "filenames": [doc["filename"]],
-                "documents": [doc],
-            }
-            continue
-
-        extracted = current.get("extracted", {}).copy()
-        for key, value in doc.get("extracted", {}).items():
-            if value not in (None, "", [], {}):
-                if key in (
-                    "lot_numbers",
-                    "po_numbers",
-                    "container_seal_pairs",
-                    "container_rows",
-                    "lot_rows",
-                ):
-                    existing_items = extracted.get(key, [])
-                    merged_items: list[Any] = []
-                    for item in [*existing_items, *value]:
-                        if item not in merged_items:
-                            merged_items.append(item)
-                    extracted[key] = merged_items
-                elif (
-                    key in ("container_no", "seal_no")
-                    and extracted.get(key)
-                    and value not in str(extracted["container_no" if key == "container_no" else "seal_no"])
-                ):
-                    parts = [
-                        part.strip()
-                        for part in str(extracted[key]).split(";")
-                        if part.strip()
-                    ]
-                    for part in [
-                        part.strip() for part in str(value).split(";") if part.strip()
-                    ]:
-                        if part not in parts:
-                            parts.append(part)
-                    extracted[key] = "; ".join(parts)
-                elif (
-                    key == "po_no"
-                    and extracted.get("po_no")
-                    and value not in str(extracted["po_no"])
-                ):
-                    extracted[key] = f"{extracted['po_no']}; {value}"
-                else:
-                    extracted[key] = value
-        filenames = [*current["filenames"], doc["filename"]]
-        current.update(
-            extracted=extracted,
-            filename="; ".join(filenames),
-            filenames=filenames,
-            documents=[*current["documents"], doc],
-            parse_status=(
-                "OK"
-                if all(
-                    item.get("parse_status") == "OK"
-                    for item in [*current["documents"], doc]
-                )
-                else "PARSE_PARTIAL"
-            ),
-            fallback_used=int(
-                any(item.get("fallback_used") for item in [*current["documents"], doc])
-            ),
-        )
+    docs_by_type = _merge_documents_by_type(detail["documents"])
     prior_checks = [
         c
         for p in detail["phases"]

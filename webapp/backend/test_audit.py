@@ -27,6 +27,7 @@ from parsers import (
 )
 from parsers.models import empty_extracted
 from parsers.ocr import OCRUnavailableError
+import main as main_mod
 from main import app
 from report_service import build_final_report
 from standalone_launcher import _app_data_root
@@ -199,6 +200,7 @@ def test_filename_classifier_suggests_known_types_and_leaves_unknown_names_uncla
     None
 ):
     assert guess_doc_type("EX2612-98 PHYTO SAM.pdf") == "phyto"
+    assert guess_doc_type("EX2612-110PHYTO SAM.pdf") == "phyto"
     assert guess_doc_type("Contract EX2612-98.xls") == "excel_inv_pl"
     assert guess_doc_type("IPO26102600008-Dan On Foods.pdf") == "po_customer"
     assert guess_doc_type("PO12345.pdf") == "po_customer"
@@ -500,7 +502,7 @@ def test_full_active_phase_flow_on_sample_docs() -> None:
                 assert checks["7.1"]["status"] == "PASS"
             if p == 8:
                 checks = {chk["id"]: chk for chk in phase_obj["checks"]}
-                assert list(checks) == ["8.1", "8.2", "8.3"]
+                assert list(checks) == ["8.1", "8.2"]
                 assert (
                     checks["8.1"]["source_file_1"]
                     == "IPO26102600008-Dan On Foods Corporation - My Phuoc 3 Branch.pdf"
@@ -915,6 +917,75 @@ def test_multi_container_seal_pairs_are_extracted_and_compared_as_sets(
     check_fail = _check_container_seal("1.4", doc_a, swapped, "test")
     assert check_fail["status"] == "FAIL"
     assert "Seal" in check_fail["nguyên_nhân"]
+
+
+def test_phyto_parses_relaxed_weights_and_fumigation_section_fallback() -> None:
+    messy_scan_text = (
+        "UNSALT X-FANCY MIX NUTS N.W; 21621.60 KGS, GWe\n"
+        "3276 CARTONS\n"
+        "Quantity: 3,276 CARTONS\n"
+        "Gross weight: 24732.960 KGS\n"
+        "PO#IPO26103000058\n"
+    )
+    data, status, _ = pdf_parser._parse_document_text(
+        "phyto", messy_scan_text, empty_extracted()
+    )
+    assert status == "OK"
+    assert data["net_weight_kg"] == 21621.6
+    assert data["gross_weight_kg"] == 24732.96
+    assert data["quantity_cases"] == 3276.0
+    assert data["phyto_item_name"] == "UNSALT X-FANCY MIX NUTS"
+    assert data["contract_no"] == "IPO26103000058"
+
+
+def test_merge_documents_by_type_prefers_better_parse_status() -> None:
+    ok_doc = {
+        "filename": "EX2612-113 PHYTO SAM.pdf",
+        "doc_type": "phyto",
+        "parse_status": "OK",
+        "extracted": {
+            "net_weight_kg": 21621.6,
+            "gross_weight_kg": 24732.96,
+            "quantity_cases": 3276.0,
+            "phyto_item_name": "UNSALT X-FANCY MIX NUTS",
+        },
+    }
+    partial_doc = {
+        "filename": "Phyto IPO26103000058.pdf",
+        "doc_type": "phyto",
+        "parse_status": "PARSE_PARTIAL",
+        "extracted": {
+            "net_weight_kg": 2162.6,
+            "gross_weight_kg": None,
+            "quantity_cases": 3276.0,
+            "phyto_item_name": "UNSALT X-FANCY MIX NUT S",
+        },
+    }
+    merged = main_mod._merge_documents_by_type([ok_doc, partial_doc])
+    phyto = merged["phyto"]
+    assert phyto["extracted"]["net_weight_kg"] == 21621.6
+    assert phyto["extracted"]["gross_weight_kg"] == 24732.96
+    assert phyto["extracted"]["phyto_item_name"] == "UNSALT X-FANCY MIX NUTS"
+
+    # Even if the partial scan comes first, a later OK document overrides scalar fields.
+    merged_reverse = main_mod._merge_documents_by_type([partial_doc, ok_doc])
+    phyto_rev = merged_reverse["phyto"]
+    assert phyto_rev["extracted"]["net_weight_kg"] == 21621.6
+    assert phyto_rev["extracted"]["gross_weight_kg"] == 24732.96
+
+    # A successful OCR scan with a misread N.W. must not override a native-text OK file.
+    ocr_ok_doc = {
+        "filename": "Phyto IPO26103000058.pdf",
+        "doc_type": "phyto",
+        "parse_status": "OK",
+        "extracted": {
+            "net_weight_kg": 21623.6,
+            "gross_weight_kg": 24732.96,
+            "parse_warnings": ["OCR trang 1: 350 DPI, độ tin cậy 62.0%."],
+        },
+    }
+    merged_ocr_first = main_mod._merge_documents_by_type([ocr_ok_doc, ok_doc])
+    assert merged_ocr_first["phyto"]["extracted"]["net_weight_kg"] == 21621.6
 
 
 def test_phase_three_uses_fifty_percent_fuzzy_threshold_and_override() -> None:

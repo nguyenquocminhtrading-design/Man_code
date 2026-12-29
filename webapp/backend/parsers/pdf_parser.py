@@ -594,20 +594,28 @@ def _parse_phyto(text: str, data: dict[str, Any]) -> None:
     if m_pod:
         data["port_of_discharge"] = m_pod.group(1).strip()
 
-    m_qty = re.search(r"([\d,]+(?:\.\d+)?)\s*(?:CARTONS?|CTNS?|PACKAGES?)\b", text, re.I)
+    m_qty = re.search(
+        r"Quantity\s*[:\s;]*\s*([\d,]+(?:\.\d+)?)\s*(?:CARTONS?|CTNS?|PACKAGES?)\b",
+        text,
+        re.I,
+    )
+    if not m_qty:
+        m_qty = re.search(
+            r"([\d,]+(?:\.\d+)?)\s*(?:CARTONS?|CTNS?|PACKAGES?)\b", text, re.I
+        )
     if m_qty:
         qty_value = _to_float(m_qty.group(1))
         if qty_value is not None:
             data["quantity_cases"] = qty_value
 
-    item_match = re.search(r"([^\n]+?)\s+N\.?\s*W\.?\s*:", text, re.I)
+    item_match = re.search(r"([^\n]+?)\s+N\.?\s*W\.?\s*[:\s;]+", text, re.I)
     if item_match:
         data["phyto_item_name"] = item_match.group(1).strip(" \t:-")
         data["commodity_name"] = data["phyto_item_name"]
 
     weight_matches = (
-        ("net", r"N\.?\s*W\.?\s*:\s*([\d,]+(?:\.\d+)?)\s*(?:KGS?\b)"),
-        ("gross", r"G\.?\s*W\.?\s*:\s*([\d,]+(?:\.\d+)?)\s*(?:KGS?\b)"),
+        ("net", r"N\.?\s*W\.?\s*[:\s;]+\s*([\d,]+(?:\.\d+)?)\s*(?:KGS?\b)"),
+        ("gross", r"G\.?\s*W\.?\s*[:\s;]+\s*([\d,]+(?:\.\d+)?)\s*(?:KGS?\b)"),
     )
     for kind, pattern in weight_matches:
         match = re.search(pattern, text, re.I)
@@ -622,6 +630,26 @@ def _parse_phyto(text: str, data: dict[str, Any]) -> None:
         else:
             data["gross_weight_kg"] = value
             data["phyto_gross_weight"] = f"{match.group(1)} KGS"
+
+    # Poor-quality scans often split weights onto line 2 (fumigation certificate).
+    if data["net_weight_kg"] is None:
+        m_net = re.search(
+            r"Net\s*weight\s*[:\s;]*\s*([\d,]+(?:\.\d+)?)\s*(?:KGS?)?", text, re.I
+        )
+        if m_net:
+            value = _to_float(m_net.group(1))
+            if value is not None:
+                data["net_weight_kg"] = value
+                data["phyto_net_weight"] = f"{m_net.group(1)} KGS"
+    if data["gross_weight_kg"] is None:
+        m_gross = re.search(
+            r"Gross\s*weight\s*[:\s;]*\s*([\d,]+(?:\.\d+)?)\s*(?:KGS?)?", text, re.I
+        )
+        if m_gross:
+            value = _to_float(m_gross.group(1))
+            if value is not None:
+                data["gross_weight_kg"] = value
+                data["phyto_gross_weight"] = f"{m_gross.group(1)} KGS"
 
 
 def _normalize_bol_date(raw: str) -> str:
